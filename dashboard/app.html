@@ -1,0 +1,1136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AgentCard — a corporate card for AI agents</title>
+<meta name="description" content="AgentCard gives each AI agent its own USDC budget on Stellar. Small payments are automatic, big ones wait for your approval — enforced by contract. Live testnet demo.">
+<style>
+  :root{--bg:#070b14;--card:rgba(255,255,255,.045);--card2:rgba(255,255,255,.075);
+    --line:rgba(255,255,255,.09);--line2:rgba(255,255,255,.16);--text:#eef2ff;--muted:#a3aec7;--faint:#6b7894;
+    --violet:#7c5cff;--blue:#3b82f6;--cyan:#22d3ee;--green:#34d399;--amber:#fbbf24;--rose:#fb7185;
+    --grad:linear-gradient(92deg,#7c5cff,#3b82f6 55%,#22d3ee);--radius:20px;--shadow:0 18px 44px -18px rgba(0,0,0,.65)}
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden;line-height:1.5;-webkit-font-smoothing:antialiased}
+  body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;background:
+    radial-gradient(900px 520px at 88% -12%,rgba(124,92,255,.26),transparent 60%),
+    radial-gradient(820px 520px at -12% 18%,rgba(34,211,238,.14),transparent 60%),
+    radial-gradient(760px 620px at 52% 118%,rgba(59,130,246,.12),transparent 60%)}
+  a{color:var(--cyan)} button{font-family:inherit}
+  button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--cyan);outline-offset:3px;border-radius:10px}
+  .num{font-variant-numeric:tabular-nums}
+  .logo{display:flex;align-items:center;gap:11px;font-weight:800;font-size:20px;letter-spacing:-.02em;color:var(--text);text-decoration:none}
+  .logo-mark{width:38px;height:38px;border-radius:11px;background:var(--grad);display:grid;place-items:center;box-shadow:0 8px 24px rgba(124,92,255,.45);flex:none;color:#fff}
+  .logo small{display:block;font-size:10.5px;font-weight:650;color:var(--muted);letter-spacing:.14em;text-transform:uppercase}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;border:none;cursor:pointer;font-weight:700;border-radius:14px;transition:.18s;text-decoration:none;white-space:nowrap}
+  .btn:disabled{opacity:.55;cursor:wait;transform:none!important}
+  .btn-cta{background:var(--grad);color:#fff;font-size:16px;padding:15px 28px;box-shadow:0 12px 34px rgba(124,92,255,.42)}
+  .btn-cta:hover{transform:translateY(-2px);box-shadow:0 18px 42px rgba(124,92,255,.52)}
+  .btn-ghost{background:var(--card2);color:var(--text);border:1px solid var(--line);font-size:15px;padding:14px 22px}
+  .btn-ghost:hover{background:rgba(255,255,255,.11);border-color:var(--line2)}
+  .btn-sm{font-size:13.5px;padding:10px 18px;border-radius:11px}
+  .btn-approve{background:linear-gradient(92deg,#059669,#34d399);color:#04150d}
+  .btn-approve:hover{filter:brightness(1.1)}
+  .btn-reject{background:rgba(251,113,133,.10);color:var(--rose);border:1px solid rgba(251,113,133,.35)}
+  .btn-reject:hover{background:rgba(251,113,133,.18)}
+  .btn-block{width:100%}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:99px;font-size:11.5px;font-weight:800;letter-spacing:.04em;white-space:nowrap}
+  .pill-live{background:rgba(52,211,153,.13);color:var(--green);border:1px solid rgba(52,211,153,.35)}
+  .pill-wait{background:rgba(251,191,36,.11);color:var(--amber);border:1px solid rgba(251,191,36,.35)}
+  .pill-blocked{background:rgba(251,113,133,.11);color:var(--rose);border:1px solid rgba(251,113,133,.35)}
+  .pill-info{background:rgba(59,130,246,.12);color:#93c5fd;border:1px solid rgba(59,130,246,.35)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);flex:none}
+  .avatar{width:44px;height:44px;border-radius:50%;background:var(--grad);display:grid;place-items:center;font-weight:850;font-size:16px;flex:none;color:#fff;box-shadow:0 8px 22px rgba(124,92,255,.4)}
+  .avatar.lg{width:72px;height:72px;font-size:26px}
+
+  /* ---------- landing ---------- */
+  .landing{position:relative;z-index:1;max-width:1240px;margin:0 auto;padding:26px 38px 64px}
+  .land-nav{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  .land-nav .spacer{flex:1}
+  .land-nav .links{display:flex;flex-direction:row;align-items:center;gap:22px}
+  .land-nav .links a{color:var(--muted);text-decoration:none;font-weight:600;font-size:14.5px}
+  .land-nav .links a:hover{color:var(--text)}
+  .hero{padding:54px 0 34px;display:grid;grid-template-columns:1.22fr .78fr;gap:40px;align-items:center}
+  .eyebrow{display:inline-flex;gap:8px;align-items:center;background:rgba(124,92,255,.13);border:1px solid rgba(124,92,255,.4);
+    color:#c4b5fd;font-size:12px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;padding:6px 13px;border-radius:99px;margin-bottom:20px}
+  h1{font-size:clamp(38px,4.6vw,54px);line-height:1.05;letter-spacing:-.03em;font-weight:850}
+  h1 .grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p.lead{color:var(--muted);font-size:18px;line-height:1.65;margin:20px 0 28px;max-width:560px}
+  .hero p.lead b{color:var(--text)}
+  .cta-row{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+  .cta-note{font-size:13px;color:var(--faint);margin-top:14px}
+  .trust-row{display:flex;gap:20px;flex-wrap:wrap;margin-top:22px;color:var(--muted);font-size:13px;font-weight:600}
+  .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:26px 0 8px}
+  .step{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:22px;transition:.2s}
+  .step:hover{background:var(--card2);transform:translateY(-2px)}
+  .step .n{width:34px;height:34px;border-radius:11px;background:var(--grad);display:grid;place-items:center;font-weight:850;margin-bottom:14px;color:#fff}
+  .step h3{font-size:16.5px;margin-bottom:7px}.step p{color:var(--muted);font-size:14px;line-height:1.6}.step p b{color:var(--text)}
+  .section-head{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin:40px 0 18px;flex-wrap:wrap}
+  .section-head h2{font-size:23px;letter-spacing:-.02em}.section-head span{color:var(--faint);font-size:13.5px}
+  .final-cta{text-align:center;background:var(--card);border:1px solid var(--line);border-radius:26px;padding:48px 28px;margin-top:44px;box-shadow:var(--shadow)}
+  .final-cta h2{font-size:30px;letter-spacing:-.02em;margin-bottom:12px}
+  .final-cta p{color:var(--muted);max-width:560px;margin:0 auto 26px;line-height:1.65}
+  footer{color:var(--faint);font-size:13px;text-align:center;margin-top:36px;line-height:1.7}
+
+  /* ---------- 3D card ---------- */
+  .card-stage{perspective:1400px;position:relative;cursor:grab;touch-action:pan-y;-webkit-tap-highlight-color:transparent;outline-offset:6px}
+  .card-stage:active{cursor:grabbing}
+  .card-stage::after{content:"";position:absolute;left:8%;right:8%;bottom:-26px;height:34px;
+    background:radial-gradient(50% 100% at 50% 50%,rgba(0,0,0,.55),transparent 70%);filter:blur(10px);z-index:-1}
+  .credit-card{aspect-ratio:1.586;position:relative;transform-style:preserve-3d;will-change:transform}
+  .cc-face{position:absolute;inset:0;border-radius:24px;padding:26px;overflow:hidden;color:#fff;
+    background:linear-gradient(135deg,#1b1440,#3b2a8f 45%,#0e7490);border:1px solid rgba(255,255,255,.22);
+    box-shadow:0 30px 70px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.25);backface-visibility:hidden;-webkit-backface-visibility:hidden}
+  .cc-face::after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(420px 220px at 90% -10%,rgba(255,255,255,.26),transparent 60%)}
+  .cc-back{transform:rotateY(180deg);background:linear-gradient(225deg,#0e7490,#3b2a8f 55%,#1b1440)}
+  .cc-sheen{position:absolute;inset:-40%;pointer-events:none;z-index:2;opacity:.55;
+    background:linear-gradient(115deg,transparent 42%,rgba(255,255,255,.20) 50%,transparent 58%);transform:translateX(var(--sheen,-30%))}
+  .cc-stripe{position:absolute;top:22px;left:0;right:0;height:38px;background:rgba(5,8,18,.85);z-index:1}
+  .cc-back-body{position:relative;z-index:1;margin-top:64px}
+  .cc-sig{display:flex;align-items:center;gap:12px;background:rgba(255,255,255,.92);color:#1b1440;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:700;letter-spacing:.06em}
+  .cc-sig span{margin-left:auto;font-variant-numeric:tabular-nums;letter-spacing:.14em}
+  .cc-rows{margin-top:18px;display:grid;grid-template-columns:1fr 1fr;gap:12px 18px}
+  .cc-rows div{font-size:10.5px;color:rgba(255,255,255,.68);text-transform:uppercase;letter-spacing:.11em}
+  .cc-rows b{display:block;font-size:13.5px;color:#fff;letter-spacing:.02em;margin-top:2px;text-transform:none}
+  .cc-back-note{margin-top:16px;font-size:12px;color:rgba(255,255,255,.78);line-height:1.55}
+  .card-hint{margin-top:34px;text-align:center;color:var(--faint);font-size:12.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+  .cc-top{display:flex;justify-content:space-between;align-items:flex-start;position:relative;z-index:1}
+  .cc-brand{font-weight:850;font-size:19px;letter-spacing:-.01em}
+  .cc-network{font-size:11px;font-weight:800;letter-spacing:.16em;color:rgba(255,255,255,.8)}
+  .cc-chip{width:44px;height:32px;border-radius:7px;background:linear-gradient(135deg,#fde68a,#f59e0b);margin-top:34px;position:relative;z-index:1}
+  .cc-num{position:relative;z-index:1;margin-top:18px;font-size:clamp(17px,2vw,21px);letter-spacing:.14em;font-weight:600;font-variant-numeric:tabular-nums}
+  .cc-bottom{position:relative;z-index:1;display:flex;justify-content:space-between;gap:14px;margin-top:24px;font-size:11px;color:rgba(255,255,255,.72);text-transform:uppercase;letter-spacing:.11em}
+  .cc-bottom b{display:block;font-size:14px;color:#fff;letter-spacing:.03em;margin-top:3px;text-transform:none}
+  @media(max-width:520px){.cc-face{padding:20px}.cc-back-body{margin-top:52px}.cc-rows{gap:9px 14px}}
+
+  /* ---------- app shell ---------- */
+  .app{position:relative;z-index:1;display:grid;grid-template-columns:264px 1fr;min-height:100vh}
+  aside{border-right:1px solid var(--line);padding:26px 20px;display:flex;flex-direction:column;gap:22px;
+    background:rgba(255,255,255,.015);backdrop-filter:blur(10px);position:sticky;top:0;height:100vh}
+  .profile{display:flex;align-items:center;gap:13px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px}
+  .profile .p-name{font-weight:800;font-size:15px;line-height:1.25;word-break:break-word}
+  .profile .p-sub{color:var(--faint);font-size:12px;margin-top:2px}
+  nav{display:flex;flex-direction:column;gap:4px}
+  nav a{display:flex;align-items:center;gap:11px;padding:11px 13px;border-radius:12px;color:var(--muted);text-decoration:none;font-size:14.5px;font-weight:550;transition:.18s}
+  nav a:hover{color:var(--text);background:var(--card)}
+  nav a.active{color:var(--text);background:linear-gradient(92deg,rgba(124,92,255,.22),rgba(34,211,238,.10));border:1px solid rgba(124,92,255,.35)}
+  nav .badge{margin-left:auto;background:var(--amber);color:#1a1205;font-size:11px;font-weight:800;border-radius:99px;padding:1px 8px}
+  .side-foot{margin-top:auto;display:flex;flex-direction:column;gap:14px}
+  .net{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+  main{padding:26px 38px 64px;max-width:1240px;width:100%;margin:0 auto;min-width:0}
+  .topbar{display:flex;align-items:center;gap:14px;margin-bottom:8px;flex-wrap:wrap}
+  .topbar .hello{color:var(--muted);font-size:14px}.topbar .hello b{color:var(--text)}
+  .topbar .spacer{flex:1}
+  .wallet-chip{display:inline-flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:8px 14px;font-size:13px;font-weight:600;color:var(--muted)}
+  .bell{position:relative;width:42px;height:42px;border-radius:50%;background:var(--card);border:1px solid var(--line);color:var(--text);cursor:pointer;display:grid;place-items:center;font-size:17px}
+  .bell .n{position:absolute;top:-4px;right:-4px;background:var(--amber);color:#1a1205;font-size:11px;font-weight:850;border-radius:99px;padding:1px 7px}
+  .page-title{font-size:30px;letter-spacing:-.025em;font-weight:850;margin:14px 0 6px}
+  .page-sub{color:var(--muted);margin-bottom:24px;line-height:1.6}
+  .treasury{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);
+    padding:24px 28px;display:flex;flex-wrap:wrap;gap:30px;align-items:center}
+  .treasury .lbl{color:var(--muted);font-size:12px;font-weight:650;text-transform:uppercase;letter-spacing:.09em}
+  .treasury .amt{font-size:36px;font-weight:850;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.15}
+  .treasury .amt em{font-style:normal;font-size:17px;color:var(--muted)}
+  .treasury .stat .v{font-size:20px;font-weight:750;font-variant-numeric:tabular-nums;margin-top:2px}
+  .treasury .spacer{flex:1}
+  .agents{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .agent{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:22px;transition:.2s;box-shadow:var(--shadow)}
+  .agent:hover{background:var(--card2);transform:translateY(-2px);border-color:var(--line2)}
+  .agent-head{display:flex;align-items:center;gap:13px;margin-bottom:18px}
+  .agent-icon{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;flex:none;color:#fff;font-weight:850}
+  .agent-head h3{font-size:16.5px}.agent-head p{color:var(--faint);font-size:12.5px;margin-top:2px}
+  .agent-head .pill{margin-left:auto}
+  .amounts{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:9px}
+  .amounts .used{font-size:24px;font-weight:850;font-variant-numeric:tabular-nums}
+  .amounts .used small{font-size:14px;color:var(--muted);font-weight:650}
+  .amounts .cap{color:var(--muted);font-size:13.5px}
+  .bar{height:9px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:99px;background:var(--grad)}
+  .bar i.warn{background:linear-gradient(92deg,#f59e0b,#fb7185)}
+  .agent-foot{display:flex;justify-content:space-between;gap:10px;margin-top:13px;font-size:13px;color:var(--muted)}
+  .agent-foot b{color:var(--text)}
+  .split{display:grid;grid-template-columns:1.05fr .95fr;gap:16px;align-items:start}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:24px}
+  .panel h3{font-size:17px;margin-bottom:6px}
+  .hint{color:var(--muted);font-size:13.5px;line-height:1.6;margin-bottom:16px}
+  .request{border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.06);border-radius:16px;padding:18px;margin-bottom:14px}
+  .req-top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px}
+  .req-amt{font-size:28px;font-weight:850;font-variant-numeric:tabular-nums}
+  .req-amt small{font-size:14px;color:var(--muted)}
+  .req-meta{color:var(--muted);font-size:13.5px;line-height:1.6;margin-bottom:14px}
+  .req-meta b{color:var(--text)}
+  .req-actions{display:flex;gap:10px;flex-wrap:wrap}
+  .receipt{display:flex;align-items:center;gap:14px;padding:14px 6px;border-bottom:1px solid var(--line);text-decoration:none;color:var(--text);border-radius:12px;transition:.15s}
+  a.receipt:hover{background:var(--card2)}
+  .receipt:last-child{border-bottom:none}
+  .r-icon{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;flex:none;background:rgba(52,211,153,.13);color:var(--green);font-weight:850}
+  .r-icon.blocked{background:rgba(251,113,133,.12);color:var(--rose)}
+  .r-icon.wait{background:rgba(251,191,36,.12);color:var(--amber)}
+  .r-icon.info{background:rgba(59,130,246,.13);color:#93c5fd}
+  .r-main{flex:1;min-width:0}
+  .r-title{font-weight:700;font-size:14.5px}
+  .r-sub{color:var(--faint);font-size:12.5px;margin-top:2px;word-break:break-all}
+  .r-right{text-align:right;flex:none}
+  .r-amt{font-weight:800;font-variant-numeric:tabular-nums}
+  .r-link{color:var(--cyan);font-size:12px;font-weight:700}
+  .filters{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:18px}
+  .chip{border:1px solid var(--line);background:var(--card);color:var(--muted);border-radius:99px;padding:9px 17px;font-weight:700;font-size:13.5px;cursor:pointer;transition:.15s}
+  .chip:hover{color:var(--text)}
+  .chip.active{background:var(--grad);color:#fff;border-color:transparent}
+  .kv{display:grid;grid-template-columns:190px 1fr;gap:13px 20px;font-size:14.5px}
+  .kv dt{color:var(--faint);font-weight:650}
+  .kv dd{word-break:break-all}
+  .addr-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+  .field{margin-bottom:18px}
+  .field label{display:block;font-weight:700;font-size:14px;margin-bottom:8px}
+  .field .help{color:var(--faint);font-size:12.5px;margin-top:6px;line-height:1.55}
+  .field input{width:100%;background:rgba(255,255,255,.06);border:1px solid var(--line2);border-radius:12px;color:var(--text);
+    padding:13px 15px;font-size:15px;font-family:inherit}
+  .card-grid{display:grid;grid-template-columns:1fr 1fr;gap:26px;align-items:start}
+  .empty{color:var(--muted);text-align:center;padding:34px 18px;line-height:1.65}
+  .gate{max-width:560px;margin:70px auto;text-align:center;background:var(--card);border:1px solid var(--line);border-radius:26px;padding:44px 32px;box-shadow:var(--shadow)}
+  .gate h2{font-size:26px;margin:18px 0 10px}.gate p{color:var(--muted);line-height:1.65;margin-bottom:24px}
+  .gate .avatar{margin:0 auto}
+
+  /* ---------- modals / floating approval card ---------- */
+  .overlay{position:fixed;inset:0;z-index:50;display:none;place-items:center;padding:20px;
+    background:rgba(4,7,14,.72);backdrop-filter:blur(8px)}
+  .overlay.open{display:grid}
+  .modal{background:#0d1424;border:1px solid var(--line2);border-radius:24px;max-width:480px;width:100%;
+    padding:30px;box-shadow:0 40px 90px rgba(0,0,0,.7);max-height:92vh;overflow:auto}
+  .modal h3{font-size:22px;letter-spacing:-.02em;margin-bottom:8px}
+  .modal>p{color:var(--muted);font-size:14px;line-height:1.65;margin-bottom:18px}
+  .path-label{color:var(--faint);font-size:11.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin:18px 0 10px}
+  .wallet-opt{display:flex;align-items:center;gap:14px;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);
+    border-radius:16px;padding:15px 17px;color:var(--text);cursor:pointer;margin-bottom:10px;font-weight:700;font-size:15px;transition:.15s}
+  .wallet-opt:hover{background:var(--card2);border-color:var(--line2)}
+  .wallet-opt small{display:block;color:var(--muted);font-weight:550;font-size:12.5px;margin-top:2px;line-height:1.5}
+  .w-ic{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;flex:none;color:#fff;font-weight:850}
+  .custody{display:flex;gap:10px;color:var(--muted);font-size:12.5px;line-height:1.6;margin-top:16px}
+  .float-card{background:linear-gradient(160deg,#141c33,#0d1424 60%);border:1px solid rgba(251,191,36,.4);
+    border-radius:26px;max-width:440px;width:100%;padding:30px;box-shadow:0 50px 110px rgba(0,0,0,.75),0 0 0 6px rgba(251,191,36,.05);
+    animation:floatIn .45s cubic-bezier(.2,.9,.25,1.2)}
+  @keyframes floatIn{from{opacity:0;transform:translateY(34px) rotate(-1.2deg) scale(.96)}to{opacity:1;transform:none}}
+  .float-card .fc-eyebrow{color:var(--amber);font-size:11.5px;font-weight:850;letter-spacing:.14em;text-transform:uppercase;margin-bottom:12px}
+  .float-card .fc-amt{font-size:44px;font-weight:850;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1.1}
+  .float-card .fc-amt small{font-size:18px;color:var(--muted)}
+  .float-card .fc-meta{color:var(--muted);line-height:1.65;margin:14px 0 22px;font-size:14.5px}
+  .float-card .fc-meta b{color:var(--text)}
+  .fc-actions{display:grid;grid-template-columns:1fr 1fr;gap:11px}
+  .fc-actions .btn{padding:15px 10px;font-size:15px}
+  .fc-note{color:var(--faint);font-size:12.5px;text-align:center;margin-top:16px;line-height:1.6}
+  .fc-result{margin-top:18px;font-size:14.5px;line-height:1.65;display:none}
+  .steps-live{list-style:none;margin:6px 0 4px}
+  .steps-live li{display:flex;gap:11px;align-items:center;color:var(--faint);font-size:14.5px;padding:8px 0;font-weight:600}
+  .steps-live li.on{color:var(--text)}
+  .steps-live .s-ic{width:24px;height:24px;border-radius:50%;border:2px solid var(--line2);display:grid;place-items:center;font-size:12px;flex:none}
+  .steps-live li.on .s-ic{border-color:var(--cyan);color:var(--cyan)}
+  .spinner{width:13px;height:13px;border:2px solid rgba(34,211,238,.3);border-top-color:var(--cyan);border-radius:50%;animation:spin .7s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  #toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,80px);z-index:80;background:#131c30;
+    border:1px solid var(--line2);color:var(--text);border-radius:14px;padding:14px 20px;font-size:14px;font-weight:650;
+    box-shadow:0 24px 60px rgba(0,0,0,.6);transition:.35s;max-width:min(92vw,560px);text-align:center;cursor:pointer}
+  #toast{opacity:0;visibility:hidden;pointer-events:none}
+  #toast.show{transform:translate(-50%,0);opacity:1;visibility:visible;pointer-events:auto}
+  .notif{position:fixed;top:20px;right:20px;z-index:85;background:#131c30;border:1px solid rgba(251,191,36,.45);
+    border-radius:18px;padding:16px 44px 16px 18px;max-width:min(92vw,380px);box-shadow:0 30px 70px rgba(0,0,0,.65);
+    transform:translateX(120%);opacity:0;visibility:hidden;pointer-events:none;
+    transition:.45s cubic-bezier(.2,.9,.3,1.1);cursor:pointer}
+  .notif.show{transform:none;opacity:1;visibility:visible;pointer-events:auto}
+  .notif .n-close{position:absolute;top:8px;right:10px;background:none;border:none;color:var(--muted);
+    font-size:17px;cursor:pointer;padding:4px 7px;line-height:1}
+  .notif .n-close:hover{color:var(--text)}
+  .pay-custom{display:flex;gap:8px;margin-top:12px}
+  .pay-custom input{flex:1;min-width:0;background:rgba(255,255,255,.06);border:1px solid var(--line2);
+    border-radius:11px;color:var(--text);padding:10px 12px;font-size:14px;font-family:inherit}
+  .pay-hint{color:var(--faint);font-size:12px;line-height:1.55;margin-top:9px}
+  .notif b{display:block;margin-bottom:3px}
+  .notif span{color:var(--muted);font-size:13px;line-height:1.55}
+  @media(max-width:980px){
+    .hero{grid-template-columns:1fr}.steps{grid-template-columns:1fr}.agents{grid-template-columns:1fr}
+    .split{grid-template-columns:1fr}.card-grid{grid-template-columns:1fr}
+    .app{grid-template-columns:1fr}
+    aside{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line)}
+    nav{flex-direction:row;flex-wrap:wrap} nav a{flex:1;justify-content:center}
+    .landing,main{padding:22px 18px 54px}
+    .kv{grid-template-columns:1fr}.kv dt{margin-top:6px}
+    .land-nav .links{display:none}
+  }
+</style>
+</head>
+<body>
+<div id="root"><div class="landing" role="status" aria-label="Loading AgentCard">
+  <header class="land-nav"><span class="logo"><span class="logo-mark">▭</span><span>AgentCard<small>for AI agents</small></span></span></header>
+  <section class="hero"><div>
+    <span class="eyebrow">A corporate card for AI agents</span>
+    <h1>Your agents can spend.<br><span class="grad">You stay in control.</span></h1>
+    <p class="lead">Loading your AgentCard from Stellar testnet…</p>
+  </div></section>
+</div></div>
+
+<!-- onboarding -->
+<div class="overlay" id="onboard" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
+  <div class="modal">
+    <h3 id="onboard-title">Get your AgentCard</h3>
+    <p>Try it now with your own free demo account on Stellar testnet — your own agents,
+      budgets and approval queue. Nobody else can spend from it.</p>
+    <button class="wallet-opt" onclick="provision()">
+      <span class="w-ic" style="background:var(--grad)">▶</span>
+      <span>Create my demo account<small>Funded with 80 testnet USDC. No wallet, no sign-up, under a minute.</small></span>
+    </button>
+    <div class="path-label">Coming with your own wallet</div>
+    <button class="wallet-opt" onclick="notYet('Connect wallet')">
+      <span class="w-ic" style="background:linear-gradient(135deg,#7c5cff,#5b3df0)">⇄</span>
+      <span>Connect an existing Stellar wallet<small>Freighter / xBull — not wired up in this testnet demo yet.</small></span>
+    </button>
+    <button class="wallet-opt" onclick="notYet('Create wallet')">
+      <span class="w-ic" style="background:linear-gradient(135deg,#2563eb,#22d3ee)">＋</span>
+      <span>Create a new wallet<small>For people new to Stellar — not wired up in this testnet demo yet.</small></span>
+    </button>
+    <div class="custody"><span>Testnet only — demo funds have no real value. In the full product you keep
+      custody of your funds; AgentCard only enforces the budgets you set.</span></div>
+    <button class="btn btn-ghost btn-block" style="margin-top:18px" onclick="closeModal('onboard')">Close</button>
+  </div>
+</div>
+
+<!-- provisioning -->
+<div class="overlay" id="provisioning" role="dialog" aria-modal="true" aria-labelledby="prov-title">
+  <div class="modal">
+    <h3 id="prov-title">Creating your AgentCard</h3>
+    <p>Your own smart account is being deployed on Stellar testnet. This takes under a minute.</p>
+    <ul class="steps-live" id="prov-steps"></ul>
+    <p id="prov-note" style="margin-top:14px"></p>
+  </div>
+</div>
+
+<!-- floating approval card -->
+<div class="overlay" id="approval" role="dialog" aria-modal="true" aria-labelledby="fc-title">
+  <div class="float-card" id="float-card"></div>
+</div>
+
+<div class="notif" id="notif" role="status"></div>
+<div id="toast" role="status"></div>
+
+<script>
+(function(){
+  "use strict";
+  var state = null;              // /api/state
+  var seenPending = {};          // request ids already notified this page-load
+  var firstLoad = true;
+  var historyFilter = "all";
+  var customAmounts = {};        // per-agent custom payment input, survives refresh
+  var capInputs = {};            // per-agent cap input in Settings
+  var thresholdInput = null;     // threshold input in Settings
+  window.rememberInput = function(kind, key, value){
+    if (kind === "amount") customAmounts[key] = value;
+    else if (kind === "cap") capInputs[key] = value;
+    else if (kind === "threshold") thresholdInput = value;
+  };
+  var EXPLORER = "https://stellar.expert/explorer/testnet/tx/";
+  var ACCT_EXPLORER = "https://stellar.expert/explorer/testnet/account/";
+  var PAY_AMOUNTS = { research: 5, shopping: 2, ops: 10 };
+  var AGENT_STYLE = {
+    research: "linear-gradient(135deg,#7c5cff,#5b3df0)",
+    shopping: "linear-gradient(135deg,#0891b2,#22d3ee)",
+    ops: "linear-gradient(135deg,#d97706,#fbbf24)"
+  };
+  var AGENT_SUB = {
+    research: "Pays for data & research",
+    shopping: "Buys tools & supplies",
+    ops: "Hosting & operations"
+  };
+
+  function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+  function fmt(n){ return Number(n || 0).toFixed(2); }
+  function short(a){ return a ? a.slice(0,6) + "…" + a.slice(-4) : ""; }
+  function initials(name){
+    var p = String(name || "AgentCard User").trim().split(/\s+/);
+    return ((p[0]||"A")[0] + (p[1] ? p[1][0] : "")).toUpperCase();
+  }
+  function when(ts){
+    if (!ts) return "";
+    var d = new Date(ts);
+    return d.toLocaleDateString(undefined,{day:"numeric",month:"short"}) + " " +
+      d.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"});
+  }
+
+  var toastTimer, notifTimer;
+  function hideToast(){ clearTimeout(toastTimer); document.getElementById("toast").classList.remove("show"); }
+  window.toast = function(msg){
+    var t = document.getElementById("toast");
+    t.textContent = msg; t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, 4200);
+  };
+  document.getElementById("toast").addEventListener("click", hideToast);
+
+  function hideNotif(){ clearTimeout(notifTimer); document.getElementById("notif").classList.remove("show"); }
+  function notify(title, body, onclick){
+    var n = document.getElementById("notif");
+    n.innerHTML = '<button class="n-close" aria-label="Dismiss notification">✕</button>' +
+      "<b>🔔 " + esc(title) + "</b><span>" + esc(body) + "</span>";
+    n.classList.add("show");
+    n.querySelector(".n-close").addEventListener("click", function(e){
+      e.stopPropagation(); hideNotif();
+    });
+    n.onclick = function(){ hideNotif(); if (onclick) onclick(); };
+    clearTimeout(notifTimer);
+    notifTimer = setTimeout(hideNotif, 7000);
+  }
+
+  window.closeModal = function(id){
+    document.getElementById(id).classList.remove("open");
+    document.body.style.overflow = "";
+  };
+  function openModal(id){
+    document.getElementById(id).classList.add("open");
+    document.body.style.overflow = "hidden";
+  }
+  ["onboard","approval"].forEach(function(id){
+    document.getElementById(id).addEventListener("click", function(e){
+      if (e.target.id === id) closeModal(id);
+    });
+  });
+  document.addEventListener("keydown", function(e){
+    if (e.key === "Escape"){ closeModal("onboard"); closeModal("approval"); }
+  });
+  window.openOnboard = function(){
+    if (state && state.mode === "live") { go("/app/dashboard"); return; }
+    openModal("onboard");
+  };
+  window.notYet = function(what){
+    toast(what + " is not wired up in this testnet demo yet — the demo account is the live path.");
+  };
+
+  /* ---------------- routing ---------------- */
+  function route(){
+    var p = location.pathname.replace(/\/+$/,"") || "/";
+    if (p === "/") return "landing";
+    var m = /^\/app\/(dashboard|card|history|settings)$/.exec(p);
+    if (m) return m[1];
+    if (p === "/app") return "dashboard";
+    return "landing";
+  }
+  window.go = function(path){
+    history.pushState({}, "", path);
+    render();
+    window.scrollTo(0,0);
+  };
+  document.addEventListener("click", function(e){
+    var a = e.target.closest && e.target.closest("a[data-nav]");
+    if (!a) return;
+    e.preventDefault(); go(a.getAttribute("href"));
+  });
+  window.addEventListener("popstate", render);
+
+  /* ---------------- shared pieces ---------------- */
+  function cardHTML(s){
+    var holder = s.mode === "live" ? (s.displayName || "Demo User") : "Demo User";
+    var treasury = fmt(s.treasury.total);
+    return '<div class="card-stage" tabindex="0" role="img" aria-label="AgentCard credit card. Drag to rotate, double-click to flip.">' +
+      '<div class="credit-card">' +
+        '<div class="cc-face"><div class="cc-sheen"></div>' +
+          '<div class="cc-top"><div class="cc-brand">AgentCard</div><div class="cc-network">STELLAR · TESTNET</div></div>' +
+          '<div class="cc-chip"></div>' +
+          '<div class="cc-num">4021&nbsp;&nbsp;••••&nbsp;&nbsp;••••&nbsp;&nbsp;USDC</div>' +
+          '<div class="cc-bottom"><div>Card holder<b>' + esc(holder) + '</b></div>' +
+          '<div>Approval above<b>' + s.threshold + ' USDC</b></div></div>' +
+        '</div>' +
+        '<div class="cc-face cc-back" aria-hidden="true"><div class="cc-sheen"></div><div class="cc-stripe"></div>' +
+          '<div class="cc-back-body"><div class="cc-sig">AGENTCARD <span>4021 •••• USDC</span></div>' +
+          '<div class="cc-rows">' +
+            '<div>Treasury<b>' + treasury + ' USDC</b></div>' +
+            '<div>Approval above<b>' + s.threshold + ' USDC</b></div>' +
+            s.agents.map(function(a){ return '<div>' + esc(a.name) + ' cap<b>' + fmt(a.cap) + ' USDC</b></div>'; }).join("") +
+            '<div>Network<b>Stellar testnet</b></div>' +
+          '</div>' +
+          '<p class="cc-back-note">Small payments go through instantly. Anything over your threshold ' +
+          'waits for your approval — enforced by contract, not by trust.</p></div>' +
+        '</div>' +
+      '</div></div>' +
+      '<div class="card-hint">Drag to rotate · double-click to flip</div>';
+  }
+
+  function initCards(){
+    document.querySelectorAll(".card-stage").forEach(function(stage){
+      var card = stage.querySelector(".credit-card");
+      if (!card || stage.dataset.init) return;
+      stage.dataset.init = "1";
+      var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var rotY = -14, rotX = 6, velY = 0, tiltY = 0, tiltX = 0, tiltTY = 0, tiltTX = 0;
+      var dragging = false, lastX = 0, lastY = 0, lastT = 0, snapY = null, interacted = false;
+      function clampX(v){ return Math.max(-38, Math.min(38, v)); }
+      stage.addEventListener("pointerdown", function(e){
+        dragging = true; interacted = true; snapY = null; velY = 0;
+        lastX = e.clientX; lastY = e.clientY; lastT = performance.now();
+        try { stage.setPointerCapture(e.pointerId); } catch(_){}
+      });
+      stage.addEventListener("pointermove", function(e){
+        var r = stage.getBoundingClientRect();
+        var px = (e.clientX - r.left) / r.width - .5;
+        var py = (e.clientY - r.top) / r.height - .5;
+        card.style.setProperty("--sheen", (px * 70) + "%");
+        if (dragging){
+          var now = performance.now(), dt = Math.max(now - lastT, 1);
+          var dx = e.clientX - lastX, dy = e.clientY - lastY;
+          rotY += dx * .45; rotX = clampX(rotX - dy * .30);
+          velY = dx * .45 / dt * 16;
+          lastX = e.clientX; lastY = e.clientY; lastT = now;
+        } else if (e.pointerType === "mouse"){ tiltTY = px * 16; tiltTX = -py * 12; }
+      });
+      function endDrag(){ if (!dragging) return; dragging = false;
+        snapY = Math.round((rotY + velY * 6) / 180) * 180; }
+      stage.addEventListener("pointerup", endDrag);
+      stage.addEventListener("pointercancel", endDrag);
+      stage.addEventListener("pointerleave", function(){ tiltTY = 0; tiltTX = 0; });
+      stage.addEventListener("dblclick", function(){ interacted = true;
+        snapY = Math.round(rotY / 180) * 180 + 180; });
+      stage.addEventListener("keydown", function(e){
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight"){
+          interacted = true;
+          snapY = Math.round(rotY / 180) * 180 + (e.key === "ArrowRight" ? 180 : -180);
+          e.preventDefault();
+        }
+      });
+      (function frame(t){
+        if (!stage.isConnected) return;
+        if (!dragging){
+          if (snapY !== null){
+            rotY += (snapY - rotY) * .085; rotX += (6 - rotX) * .085;
+            if (Math.abs(snapY - rotY) < .05){ rotY = snapY; snapY = null; }
+          } else if (!interacted && !reduced){
+            rotY = -14 + Math.sin(t / 2600) * 7; rotX = 6 + Math.cos(t / 3200) * 3;
+          }
+        }
+        tiltY += (tiltTY - tiltY) * .07; tiltX += (tiltTX - tiltX) * .07;
+        var floatY = (!dragging && !reduced) ? Math.sin(t / 1900) * 5 : 0;
+        card.style.transform = "translateY(" + floatY.toFixed(2) + "px)" +
+          " rotateX(" + (rotX + tiltX).toFixed(2) + "deg)" +
+          " rotateY(" + (rotY + tiltY).toFixed(2) + "deg)";
+        requestAnimationFrame(frame);
+      })(performance.now());
+    });
+  }
+
+  function receiptHTML(r){
+    var kind = r.kind || "paid";
+    var icon = kind === "blocked" ? "⛔" : kind === "rejected" ? "✕" :
+      kind === "request" ? "⏳" : kind === "approved" ? "✓" : kind === "fund" ? "↓" :
+      kind === "deploy" ? "◆" : kind === "settings" ? "⚙" : "✓";
+    var cls = kind === "blocked" || kind === "rejected" ? "blocked" :
+      kind === "request" ? "wait" : kind === "deploy" || kind === "fund" || kind === "settings" ? "info" : "";
+    var pill = kind === "blocked" ? '<span class="pill pill-blocked">BLOCKED</span>' :
+      kind === "rejected" ? '<span class="pill pill-blocked">REJECTED</span>' :
+      kind === "request" ? '<span class="pill pill-wait">REQUEST</span>' : "";
+    var amt = r.amount != null ? '<div class="r-amt num">' +
+      (kind === "fund" ? "+" : kind === "paid" ? "−" : "") + fmt(r.amount) + ' USDC</div>' : "";
+    var sub = (r.at ? when(r.at) + " · " : "") +
+      (r.hash ? "tx " + r.hash.slice(0,8) + "…" : "rejected by the contract — no funds moved");
+    var inner = '<div class="r-icon ' + cls + '">' + icon + '</div>' +
+      '<div class="r-main"><div class="r-title">' + esc(r.title) + '</div>' +
+      '<div class="r-sub">' + esc(sub) + '</div></div>' +
+      '<div class="r-right">' + amt + (pill || (r.hash ? '<div class="r-link">View on explorer ↗</div>' : "")) + '</div>';
+    return r.hash
+      ? '<a class="receipt" href="' + EXPLORER + r.hash + '" target="_blank" rel="noopener" title="Open this transaction on stellar.expert">' + inner + '</a>'
+      : '<div class="receipt">' + inner + '</div>';
+  }
+
+  function agentHTML(a, live){
+    var pct = a.cap ? Math.min(100, Math.round(a.used / a.cap * 100)) : 0;
+    var pill = a.key === "ops" ? '<span class="pill pill-wait">APPROVAL &gt; ' + state.threshold + '</span>' :
+      pct >= 75 ? '<span class="pill pill-wait">ALMOST AT CAP</span>' : '<span class="pill pill-live">● LIVE</span>';
+    return '<article class="agent">' +
+      '<div class="agent-head"><div class="agent-icon" style="background:' + AGENT_STYLE[a.key] + '">' +
+        esc(initials(a.name)) + '</div>' +
+        '<div><h3>' + esc(a.name) + '</h3><p>' + AGENT_SUB[a.key] + '</p></div>' + pill + '</div>' +
+      '<div class="amounts"><span class="used num">' + fmt(a.used) + ' <small>USDC spent</small></span>' +
+        '<span class="cap">of ' + fmt(a.cap) + ' cap</span></div>' +
+      '<div class="bar" role="img" aria-label="' + pct + ' percent of budget used"><i class="' +
+        (pct >= 75 ? "warn" : "") + '" style="width:' + pct + '%"></i></div>' +
+      '<div class="agent-foot"><span><b>' + fmt(Math.max(a.cap - a.used, 0)) + ' USDC</b> left this period</span>' +
+        '<span>' + pct + '% used</span></div>' +
+      (live ? '<button class="btn btn-ghost btn-sm" style="margin-top:14px" onclick="payLive(\'' + a.key + '\',this)">' +
+        '▶ Quick pay ' + PAY_AMOUNTS[a.key] + ' USDC</button>' +
+        '<div class="pay-custom"><input id="pay-amount-' + a.key + '" type="number" min="0.01" max="1000" step="0.01" ' +
+          'inputmode="decimal" aria-label="Custom payment amount for ' + esc(a.name) + '" ' +
+          'value="' + esc(customAmounts[a.key] != null ? customAmounts[a.key] : PAY_AMOUNTS[a.key]) + '" ' +
+          'oninput="rememberInput(\'amount\',\'' + a.key + '\',this.value)" ' +
+          'onkeydown="if(event.key===\'Enter\')payCustom(\'' + a.key + '\',this.nextElementSibling)">' +
+        '<button class="btn btn-ghost btn-sm" onclick="payCustom(\'' + a.key + '\',this)">Pay custom</button></div>' +
+        '<p class="pay-hint">Up to ' + state.threshold + ' USDC pays instantly. Above ' + state.threshold +
+        ' USDC it goes to your approval queue first — nothing moves until you approve. ' +
+        'The ' + fmt(a.cap) + ' USDC cap still applies.</p>' : '') +
+      '</article>';
+  }
+
+  /* ---------------- landing ---------------- */
+  function landingHTML(s){
+    var live = s.mode === "live";
+    return '<div class="landing">' +
+      '<header class="land-nav">' +
+        '<a class="logo" href="/" data-nav><span class="logo-mark">▭</span><span>AgentCard<small>for AI agents</small></span></a>' +
+        '<div class="spacer"></div>' +
+        '<nav class="links"><a href="#how">How it works</a><a href="#example">Example account</a></nav>' +
+        (live
+          ? '<a class="btn btn-cta btn-sm" href="/app/dashboard" data-nav>Open my dashboard →</a>'
+          : '<button class="btn btn-ghost btn-sm" onclick="openOnboard()">Connect wallet</button>' +
+            '<button class="btn btn-cta btn-sm" onclick="openOnboard()">Try AgentCard</button>') +
+      '</header>' +
+
+      '<section class="hero"><div>' +
+        '<span class="eyebrow">A corporate card for AI agents</span>' +
+        '<h1>Your agents can spend.<br><span class="grad">You stay in control.</span></h1>' +
+        '<p class="lead">AgentCard gives each AI agent its own budget in USDC on Stellar. ' +
+        'Small payments go through automatically. Anything over your threshold <b>stops and waits ' +
+        'for your approval</b> — enforced by the contract, not by trust.</p>' +
+        '<div class="cta-row">' +
+          (live
+            ? '<a class="btn btn-cta" href="/app/dashboard" data-nav>Open my dashboard →</a>'
+            : '<button class="btn btn-cta" onclick="openOnboard()">Try / Get AgentCard →</button>') +
+          '<a class="btn btn-ghost" href="#how">See how it works</a>' +
+        '</div>' +
+        '<div class="cta-note">Free on Stellar testnet · your own demo account · no wallet or sign-up needed</div>' +
+        '<div class="trust-row"><span>✓ Caps enforced on-chain</span><span>✓ One approval = one payment</span>' +
+        '<span>✓ Every transaction verifiable</span></div>' +
+      '</div><div>' + cardHTML(s) + '</div></section>' +
+
+      '<section class="steps" id="how" aria-label="How it works">' +
+        '<div class="step"><div class="n">1</div><h3>Get your card</h3><p>One click creates <b>your own demo account</b> ' +
+          'on testnet, funded with demo USDC. Later: connect — or create — your own Stellar wallet.</p></div>' +
+        '<div class="step"><div class="n">2</div><h3>Set each agent\'s budget</h3><p>Research, shopping, ops — ' +
+          'each agent gets its own cap. <b>The contract rejects</b> any payment that would pass it.</p></div>' +
+        '<div class="step"><div class="n">3</div><h3>Approve the big ones</h3><p>Payments over your threshold ' +
+          'land in your approval queue. <b>Approve and it pays; reject and it never happens.</b></p></div>' +
+      '</section>' +
+
+      '<div class="section-head" id="example"><h2>' + (live ? "Your account, at a glance" : "An example account") + '</h2>' +
+        '<span>' + (live ? "live from Stellar testnet" : "example from our proof — yours is created fresh") + '</span></div>' +
+      '<section class="treasury" aria-label="Treasury summary">' +
+        '<div><div class="lbl">Treasury balance</div><div class="amt num">' + fmt(s.treasury.total) + ' <em>USDC</em></div></div>' +
+        '<div class="stat"><div class="lbl">Agents</div><div class="v">3 active</div></div>' +
+        '<div class="stat"><div class="lbl">Waiting for you</div><div class="v">' + s.pending.length +
+          ' approval' + (s.pending.length === 1 ? "" : "s") + '</div></div>' +
+        '<div class="spacer"></div>' +
+        '<span class="pill pill-live"><span class="dot" style="width:7px;height:7px"></span> All caps enforced on-chain</span>' +
+      '</section>' +
+      '<div style="height:16px"></div>' +
+      '<section class="agents">' + s.agents.map(function(a){ return agentHTML(a, false); }).join("") + '</section>' +
+
+      '<section class="final-cta"><h2>Give your first agent a card today</h2>' +
+        '<p>Start free on Stellar testnet with demo USDC. Set a budget, then watch the contract ' +
+        'say no when an agent tries to overspend.</p>' +
+        (live
+          ? '<a class="btn btn-cta" href="/app/dashboard" data-nav>Open my dashboard →</a>'
+          : '<button class="btn btn-cta" onclick="openOnboard()">Try / Get AgentCard →</button>') +
+        '<div class="cta-note">Testnet demo · no real money · no credit card required</div></section>' +
+
+      '<footer>AgentCard — a corporate card for AI agents, on Stellar.<br>' +
+      'Built for Stellar Hacks: Full Orbit · Testnet only — demo funds have no real value.</footer>' +
+    '</div>';
+  }
+
+  /* ---------------- app shell + pages ---------------- */
+  var NAV = [
+    ["dashboard", "Dashboard", "⌂"],
+    ["card", "Card info", "▭"],
+    ["history", "History", "☰"],
+    ["settings", "Settings", "⚙"]
+  ];
+  function shellHTML(s, page, inner){
+    var name = s.displayName || "Demo User";
+    return '<div class="app"><aside>' +
+      '<a class="logo" href="/" data-nav><span class="logo-mark">▭</span><span>AgentCard<small>for AI agents</small></span></a>' +
+      '<div class="profile"><div class="avatar" aria-hidden="true">' + esc(initials(name)) + '</div>' +
+        '<div><div class="p-name">' + esc(name) + '</div>' +
+        '<div class="p-sub">Demo account · ' + short(s.wallet) + '</div></div></div>' +
+      '<nav>' + NAV.map(function(n){
+        return '<a href="/app/' + n[0] + '" data-nav class="' + (page === n[0] ? "active" : "") + '">' +
+          '<span aria-hidden="true">' + n[2] + '</span>' + n[1] +
+          (n[0] === "dashboard" && s.pending.length ? '<span class="badge">' + s.pending.length + '</span>' : '') + '</a>';
+      }).join("") + '</nav>' +
+      '<div class="side-foot">' +
+        '<div class="net"><span class="dot"></span> Stellar testnet · demo funds only</div>' +
+        '<button class="btn btn-ghost btn-sm btn-block" onclick="logout()">Log out</button>' +
+      '</div></aside>' +
+      '<main>' +
+        '<div class="topbar"><div class="hello"><b>Welcome back, ' + esc(name.split(" ")[0]) + '.</b> ' +
+          'One treasury, every agent on a budget.</div><div class="spacer"></div>' +
+          '<span class="wallet-chip"><span class="dot"></span> ' + short(s.wallet) + '</span>' +
+          '<button class="bell" onclick="bellClick()" aria-label="Approval notifications">🔔' +
+            (s.pending.length ? '<span class="n">' + s.pending.length + '</span>' : '') + '</button>' +
+          '<div class="avatar" aria-hidden="true" style="width:40px;height:40px;font-size:14px">' + esc(initials(name)) + '</div>' +
+        '</div>' + inner +
+      '</main></div>';
+  }
+
+  function dashboardHTML(s){
+    var queue;
+    if (!s.pending.length){
+      queue = '<div class="request" style="border-color:var(--line);background:var(--card)">' +
+        '<p class="req-meta" style="margin-bottom:14px"><b>Nothing is waiting for you.</b><br>' +
+        'Ask your Ops Agent to pay 30 USDC — or type any custom amount above your ' + s.threshold +
+        ' USDC threshold on an agent card. The contract holds it for your decision.</p>' +
+        '<div class="req-actions"><button class="btn btn-approve btn-sm" onclick="createDemo(this)">' +
+        '▶ Ops Agent: pay 30 USDC</button></div></div>';
+    } else {
+      queue = s.pending.slice().reverse().map(function(r){
+        return '<div class="request"><div class="req-top"><div class="req-amt num">' + fmt(r.amount) +
+          ' <small>USDC</small></div><span class="pill pill-wait">PENDING · YOURS</span></div>' +
+          '<p class="req-meta"><b>' + esc(r.agentName || opsName(s)) + '</b> → Merchant<br>' +
+          'Request #' + r.id + ' · held by the approval contract</p>' +
+          '<div class="req-actions"><button class="btn btn-approve btn-sm" onclick="openApproval(' + r.id + ')">' +
+          'Review &amp; decide</button></div></div>';
+      }).join("");
+    }
+    var recent = s.receipts.slice(0, 5);
+    return '<h1 class="page-title">Dashboard</h1>' +
+      '<p class="page-sub">Your treasury, your agents, and anything waiting for your decision — live from Stellar testnet.</p>' +
+      '<section class="treasury"><div><div class="lbl">Treasury balance</div>' +
+        '<div class="amt num">' + fmt(s.treasury.total) + ' <em>USDC</em></div></div>' +
+        '<div class="stat"><div class="lbl">Agents</div><div class="v">3 active</div></div>' +
+        '<div class="stat"><div class="lbl">Waiting for you</div><div class="v">' + s.pending.length +
+          ' approval' + (s.pending.length === 1 ? "" : "s") + '</div></div>' +
+        '<div class="stat"><div class="lbl">Approval threshold</div><div class="v num">' + s.threshold + ' USDC</div></div>' +
+        '<div class="spacer"></div>' +
+        '<span class="pill pill-live"><span class="dot" style="width:7px;height:7px"></span> Caps enforced on-chain</span></section>' +
+      '<div class="section-head"><h2>My agents</h2><span>budgets reset every ~24 hours · rename in Settings</span></div>' +
+      '<section class="agents">' + s.agents.map(function(a){ return agentHTML(a, true); }).join("") + '</section>' +
+      '<div class="section-head"><h2>Needs your decision</h2><span>only you can release these</span></div>' +
+      '<section class="split"><div class="panel"><h3>Approval queue</h3>' +
+        '<p class="hint">Payments above your threshold stop here. One approval = one payment; approvals can\'t be reused.</p>' +
+        queue + '</div>' +
+      '<div class="panel"><h3>Recent activity</h3>' +
+        '<p class="hint">Every item is on-chain — click any transaction to verify it on the explorer.</p>' +
+        (recent.length ? recent.map(receiptHTML).join("") : '<div class="empty">No activity yet.</div>') +
+        '<a class="btn btn-ghost btn-sm" style="margin-top:16px" href="/app/history" data-nav>See full history →</a>' +
+      '</div></section>';
+  }
+
+  function opsName(s){
+    var ops = s.agents.filter(function(a){ return a.key === "ops"; })[0];
+    return ops ? ops.name : "Ops Agent";
+  }
+
+  function cardHTMLPage(s){
+    return '<h1 class="page-title">Card info</h1>' +
+      '<p class="page-sub">Your AgentCard and the rules the contract enforces for it.</p>' +
+      '<div class="card-grid"><div>' + cardHTML(s) + '</div>' +
+      '<div class="panel"><h3>Account</h3>' +
+        '<p class="hint">Your own smart account on Stellar testnet. Only your agents can spend from it, within their caps.</p>' +
+        '<dl class="kv">' +
+          '<dt>Account address</dt><dd><div class="addr-row"><span class="mono">' + esc(s.wallet) + '</span></div>' +
+            '<div class="addr-row" style="margin-top:10px">' +
+              '<button class="btn btn-ghost btn-sm" onclick="copyAddress(this)">⧉ Copy account address</button>' +
+              '<a class="btn btn-ghost btn-sm" href="' + ACCT_EXPLORER + s.wallet + '" target="_blank" rel="noopener">View on explorer ↗</a>' +
+            '</div></dd>' +
+          '<dt>Owner wallet</dt><dd class="mono">' + esc(s.owner || "") + '</dd>' +
+          '<dt>Treasury balance</dt><dd class="num"><b>' + fmt(s.treasury.total) + ' USDC</b> (testnet)</dd>' +
+          '<dt>Approval threshold</dt><dd class="num">Payments above <b>' + s.threshold + ' USDC</b> need your approval</dd>' +
+          s.agents.map(function(a){
+            return '<dt>' + esc(a.name) + '</dt><dd class="num">' + fmt(a.used) + ' / ' + fmt(a.cap) +
+              ' USDC used · ' + fmt(Math.max(a.cap - a.used, 0)) + ' left</dd>';
+          }).join("") +
+          (s.deployTx ? '<dt>Account created</dt><dd><a href="' + EXPLORER + s.deployTx + '" target="_blank" rel="noopener">Deploy transaction ↗</a></dd>' : "") +
+          (s.fundTx ? '<dt>Treasury funded</dt><dd><a href="' + EXPLORER + s.fundTx + '" target="_blank" rel="noopener">Funding transaction ↗</a></dd>' : "") +
+        '</dl></div></div>';
+  }
+
+  var FILTERS = [["all","All"],["payments","Payments"],["approvals","Approvals"],["blocked","Blocked"]];
+  function filterMatch(r, f){
+    if (f === "all") return true;
+    if (f === "payments") return r.kind === "paid" || r.kind === "fund";
+    if (f === "approvals") return r.kind === "request" || r.kind === "approved" || r.kind === "rejected";
+    if (f === "blocked") return r.kind === "blocked";
+    return true;
+  }
+  window.setFilter = function(f){ historyFilter = f; render(); };
+
+  function historyHTML(s){
+    var rows = s.receipts.filter(function(r){ return filterMatch(r, historyFilter); });
+    return '<h1 class="page-title">History</h1>' +
+      '<p class="page-sub">Everything your card has done — payments, approvals and blocked attempts. ' +
+      'Click any transaction to see the real proof on stellar.expert.</p>' +
+      '<div class="filters">' + FILTERS.map(function(f){
+        var n = s.receipts.filter(function(r){ return filterMatch(r, f[0]); }).length;
+        return '<button class="chip' + (historyFilter === f[0] ? " active" : "") +
+          '" onclick="setFilter(\'' + f[0] + '\')">' + f[1] + ' · ' + n + '</button>';
+      }).join("") + '</div>' +
+      '<div class="panel">' + (rows.length ? rows.map(receiptHTML).join("") :
+        '<div class="empty">Nothing here yet' + (historyFilter === "blocked"
+          ? ' — no agent has tried to overspend. Try paying past a cap from the Dashboard.'
+          : '.') + '</div>') + '</div>';
+  }
+
+  function settingsHTML(s){
+    return '<h1 class="page-title">Settings</h1>' +
+      '<p class="page-sub">Your profile, your agents\' names, and your session.</p>' +
+      '<div class="split"><div class="panel"><h3>Profile</h3>' +
+        '<p class="hint">Demo accounts use a default avatar — no photo upload, no email login.</p>' +
+        '<div style="display:flex;gap:18px;align-items:center;margin-bottom:22px">' +
+          '<div class="avatar lg" aria-hidden="true">' + esc(initials(s.displayName || "Demo User")) + '</div>' +
+          '<div><div style="font-weight:850;font-size:18px">' + esc(s.displayName || "Demo User") + '</div>' +
+          '<div style="color:var(--faint);font-size:13px">Demo account · ' + short(s.wallet) + '</div></div></div>' +
+        '<div class="field"><label for="display-name">Display name</label>' +
+          '<input id="display-name" maxlength="40" value="' + esc(s.displayName || "Demo User") + '">' +
+          '<div class="help">Shown on your card and profile. Stored only for this demo session.</div></div>' +
+        '<button class="btn btn-cta btn-sm" onclick="saveSettings(this)">Save profile</button>' +
+      '</div>' +
+      '<div class="panel"><h3>Agent names</h3>' +
+        '<p class="hint">Rename your agents and set each one\'s cap. Cap changes are written ' +
+        'on-chain (owner-authorized) and enforced by the contract from the next payment.</p>' +
+        s.agents.map(function(a){
+          return '<div class="field"><label for="agent-' + a.key + '">' + esc(AGENT_SUB[a.key]) + '</label>' +
+            '<input id="agent-' + a.key + '" maxlength="32" value="' + esc(a.name) + '"></div>' +
+            '<div class="field"><label for="cap-' + a.key + '">' + esc(a.name) + ' cap (USDC per period)</label>' +
+            '<div class="pay-custom" style="margin-top:0"><input id="cap-' + a.key + '" type="number" min="0.01" max="1000" step="0.01" ' +
+              'inputmode="decimal" value="' + esc(capInputs[a.key] != null ? capInputs[a.key] : a.cap) + '" ' +
+              'oninput="rememberInput(\'cap\',\'' + a.key + '\',this.value)">' +
+            '<button class="btn btn-ghost btn-sm" onclick="saveCap(\'' + a.key + '\',this)">Set cap on-chain</button></div>' +
+            '<div class="help">Currently ' + fmt(a.used) + ' of ' + fmt(a.cap) + ' USDC used. ' +
+            'Lowering below what is already spent blocks further payments until the period resets.</div></div>';
+        }).join("") +
+        '<button class="btn btn-cta btn-sm" onclick="saveSettings(this)">Save agent names</button>' +
+      '</div></div>' +
+      '<div style="height:16px"></div>' +
+      '<div class="split"><div class="panel"><h3>Card rules</h3>' +
+        '<dl class="kv">' +
+          '<dt>Approval threshold</dt><dd><div class="pay-custom" style="margin-top:0;max-width:340px">' +
+            '<input id="threshold-input" type="number" min="0" max="1000" step="0.01" inputmode="decimal" ' +
+              'aria-label="Approval threshold in USDC" value="' + esc(thresholdInput != null ? thresholdInput : s.threshold) + '" ' +
+              'oninput="rememberInput(\'threshold\',null,this.value)">' +
+            '<button class="btn btn-ghost btn-sm" onclick="saveThreshold(this)">Set on-chain</button></div>' +
+            '<div class="help" style="color:var(--faint);font-size:12.5px;margin-top:6px">Payments above this need your approval, ' +
+            'for every agent. Written on-chain (owner-authorized). 0 = approve everything.</div></dd>' +
+          '<dt>Network</dt><dd>Stellar testnet · demo funds only</dd>' +
+          '<dt>Session</dt><dd>Demo keys are stored encrypted on the server (testnet only) so a restart keeps your account; logging out deletes them for good.</dd>' +
+        '</dl></div>' +
+      '<div class="panel"><h3>Log out</h3>' +
+        '<p class="hint">Ends this demo session and deletes its keys from the server. ' +
+        'The testnet account stays on-chain, but nobody can spend from it afterwards. ' +
+        'You can create a fresh demo account any time.</p>' +
+        '<button class="btn btn-reject" onclick="logout()">Log out of this demo account</button>' +
+      '</div></div>';
+  }
+
+  function gateHTML(){
+    return '<div class="landing"><header class="land-nav">' +
+      '<a class="logo" href="/" data-nav><span class="logo-mark">▭</span><span>AgentCard<small>for AI agents</small></span></a>' +
+      '</header><div class="gate"><div class="avatar lg" aria-hidden="true">A</div>' +
+      '<h2>This is your private card area</h2>' +
+      '<p>Dashboard, card info, history and settings belong to your own demo account. ' +
+      'Create one free on Stellar testnet — funded and ready in under a minute.</p>' +
+      '<button class="btn btn-cta" onclick="openOnboard()">Try / Get AgentCard →</button>' +
+      '<div class="cta-note">Testnet demo · no real money · no sign-up</div></div></div>';
+  }
+
+  function render(){
+    if (!state) return;
+    var page = route();
+    var root = document.getElementById("root");
+    if (page === "landing"){
+      document.title = "AgentCard — a corporate card for AI agents";
+      root.innerHTML = landingHTML(state);
+    } else if (state.mode !== "live"){
+      document.title = "AgentCard — get your card";
+      root.innerHTML = gateHTML();
+    } else {
+      var titles = { dashboard: "Dashboard", card: "Card info", history: "History", settings: "Settings" };
+      document.title = "AgentCard — " + titles[page];
+      var inner = page === "dashboard" ? dashboardHTML(state) :
+        page === "card" ? cardHTMLPage(state) :
+        page === "history" ? historyHTML(state) : settingsHTML(state);
+      root.innerHTML = shellHTML(state, page, inner);
+    }
+    initCards();
+  }
+
+  /* ---------------- state + notifications ---------------- */
+  function checkNotifications(s){
+    if (s.mode !== "live") return;
+    s.pending.forEach(function(r){
+      if (seenPending[r.id]) return;
+      seenPending[r.id] = true;
+      if (firstLoad) return; // don't notify for requests that predate this page-load
+      notify("Approval needed",
+        (r.agentName || opsName(s)) + " wants to pay " + fmt(r.amount) + " USDC — above your " + s.threshold + " threshold.",
+        function(){ openApproval(r.id); });
+    });
+  }
+  function refresh(){
+    return fetch("/api/state").then(function(r){ return r.json(); }).then(function(s){
+      state = s; checkNotifications(s); firstLoad = false; render(); return s;
+    }).catch(function(){ toast("Could not read testnet state just now."); });
+  }
+  window.bellClick = function(){
+    if (state && state.pending.length) openApproval(state.pending[state.pending.length - 1].id);
+    else toast("No approvals waiting — you're all caught up.");
+  };
+
+  /* ---------------- actions ---------------- */
+  var PROV_STEPS = ["Creating your demo keys", "Funding your owner wallet", "Deploying your smart account",
+    "Setting agent budgets", "Funding your treasury", "Your AgentCard is live"];
+  var provInFlight = false;   // double-click guard: one job, one loading UI
+  var provIdx = 0;            // monotonic: steps never move backwards
+  var provLabel = PROV_STEPS[0];
+  function provStepUI(current, serverIdx){
+    var idx = provIdx;
+    if (typeof serverIdx === "number") idx = Math.max(idx, Math.min(serverIdx, 5));
+    else if (current) {
+      var guess = 0;
+      PROV_STEPS.forEach(function(t, i){ if (current.indexOf(t.split(" ").slice(0,2).join(" ")) === 0) guess = i; });
+      if (/budget/i.test(current)) guess = 3;
+      if (/treasury/i.test(current)) guess = 4;
+      if (/live/i.test(current)) guess = 5;
+      idx = Math.max(idx, guess);
+    }
+    provIdx = idx;
+    if (current) provLabel = current;
+    document.getElementById("prov-steps").innerHTML = PROV_STEPS.map(function(t, i){
+      var mark = i < idx ? "✓" : i === idx ? '<span class="spinner"></span>' : (i + 1);
+      return '<li class="' + (i <= idx ? "on" : "") + '"><span class="s-ic">' + mark + '</span>' +
+        (i === idx ? esc(provLabel) : t) + '</li>';
+    }).join("");
+  }
+  function provNote(text){
+    var el = document.getElementById("prov-note");
+    if (el) el.textContent = text || "";
+  }
+  window.provision = function(){
+    closeModal("onboard");
+    if (state && state.mode === "live"){ go("/app/dashboard"); return; }
+    if (provInFlight){ openModal("provisioning"); provStepUI(provLabel, provIdx); return; }
+    provInFlight = true; provIdx = 0; provLabel = "Queued — starting shortly";
+    openModal("provisioning"); provStepUI(provLabel, 0); provNote("");
+    var startedAt = Date.now();
+    function fail(message){
+      provInFlight = false; closeModal("provisioning"); toast(message);
+    }
+    fetch("/api/provision", { method: "POST" }).then(function(r){
+      return r.json().then(function(j){ return { ok: r.ok, j: j }; });
+    }).then(function(out){
+      var j = out.j;
+      if (!out.ok || j.error) throw new Error(j.error || "Could not start your demo account. Please try again.");
+      if (j.job === "done"){
+        provInFlight = false; closeModal("provisioning");
+        return refresh().then(function(){ go("/app/dashboard"); });
+      }
+      var misses = 0;
+      var poll = setInterval(function(){
+        // Graceful timeout: never spin (or restart) forever.
+        if (Date.now() - startedAt > 4 * 60 * 1000){
+          clearInterval(poll);
+          fail("This is taking longer than usual — your account may still finish. Wait a moment, then tap Try again; if it finished, you'll go straight to your dashboard.");
+          return;
+        }
+        fetch("/api/provision/" + j.job).then(function(r){
+          return r.json().then(function(s){ return { ok: r.ok, s: s }; });
+        }).then(function(out2){
+          var s = out2.s;
+          if (!out2.ok || (s.error && !s.done)){
+            // Job lost (e.g. server restarted): stop cleanly instead of
+            // resetting the steps to zero and polling forever.
+            clearInterval(poll);
+            fail("Your demo session was interrupted — please tap Try again to create a fresh account.");
+            return;
+          }
+          misses = 0; provNote("");
+          provStepUI(s.step, s.stepIndex);
+          if (s.done){
+            clearInterval(poll); provInFlight = false; closeModal("provisioning");
+            if (s.error) toast("Provisioning failed: " + s.error + " Please tap Try again.");
+            else refresh().then(function(){
+              toast("Your AgentCard is live — welcome to your dashboard.");
+              go("/app/dashboard");
+            });
+          }
+        }).catch(function(){
+          // Transient network miss: keep the current step on screen.
+          misses++;
+          if (misses >= 3) provNote("Still working — connection hiccup, holding your place…");
+        });
+      }, 2200);
+    }).catch(function(e){ fail(e.message); });
+  };
+
+  function doPay(key, amount, btn){
+    var label = btn.textContent;
+    btn.disabled = true; btn.textContent = "Working on-chain…";
+    fetch("/api/pay", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ agent: key, amount: amount }) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        if (j.routed === "approval"){
+          return refresh().then(function(){
+            toast("Above your threshold — request #" + j.id + " is in your approval queue. Nothing paid yet.");
+            openApproval(j.id);
+          });
+        }
+        toast(j.agent + " paid " + fmt(j.amount) + " USDC on testnet.");
+        return refresh();
+      }).catch(function(e){
+        toast(/rejected by contract/i.test(e.message)
+          ? "Blocked by the contract — that payment would pass the agent's cap. No funds moved."
+          : e.message);
+        btn.disabled = false; btn.textContent = label;
+        refresh();
+      });
+  }
+  window.payLive = function(key, btn){ doPay(key, PAY_AMOUNTS[key], btn); };
+  window.payCustom = function(key, btn){
+    var el = document.getElementById("pay-amount-" + key);
+    var amount = el ? Number(el.value) : NaN;
+    if (!isFinite(amount) || amount < 0.01 || amount > 1000){
+      toast("Enter an amount between 0.01 and 1000 USDC."); return;
+    }
+    doPay(key, Math.round(amount * 100) / 100, btn);
+  };
+  window.saveCap = function(key, btn){
+    var el = document.getElementById("cap-" + key);
+    var cap = el ? Number(el.value) : NaN;
+    if (!isFinite(cap) || cap < 0.01 || cap > 1000){
+      toast("Enter a cap between 0.01 and 1000 USDC."); return;
+    }
+    btn.disabled = true; btn.textContent = "Writing on-chain…";
+    fetch("/api/cap", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ agent: key, cap: Math.round(cap * 100) / 100 }) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        delete capInputs[key];
+        toast(j.agent + " cap is now " + fmt(j.cap) + " USDC — enforced on-chain.");
+        return refresh();
+      }).catch(function(e){ toast("Cap change failed: " + e.message); btn.disabled = false; });
+  };
+  window.saveThreshold = function(btn){
+    var el = document.getElementById("threshold-input");
+    var threshold = el ? Number(el.value) : NaN;
+    if (!isFinite(threshold) || threshold < 0 || threshold > 1000){
+      toast("Enter a threshold between 0 and 1000 USDC."); return;
+    }
+    btn.disabled = true; btn.textContent = "Writing on-chain…";
+    fetch("/api/threshold", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ threshold: Math.round(threshold * 100) / 100 }) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        thresholdInput = null;
+        toast("Approval threshold is now " + fmt(j.threshold) + " USDC for every agent — enforced on-chain.");
+        return refresh();
+      }).catch(function(e){ toast("Threshold change failed: " + e.message); btn.disabled = false; });
+  };
+
+  window.createDemo = function(btn){
+    btn.disabled = true; btn.textContent = "Sending request on-chain…";
+    fetch("/api/request", { method: "POST" }).then(function(r){ return r.json(); }).then(function(j){
+      if (j.error) throw new Error(j.error);
+      return refresh().then(function(){
+        toast("Request #" + j.id + " is held by the contract — your decision releases it.");
+        openApproval(j.id);
+      });
+    }).catch(function(e){ toast("Request failed: " + e.message); btn.disabled = false; });
+  };
+
+  window.openApproval = function(id){
+    hideNotif();
+    var r = state && state.pending.filter(function(x){ return x.id === id; })[0];
+    if (!r){ toast("That request is no longer pending."); refresh(); return; }
+    document.getElementById("float-card").innerHTML =
+      '<div class="fc-eyebrow">⏳ Approval needed · request #' + r.id + '</div>' +
+      '<div class="fc-amt num">' + fmt(r.amount) + ' <small>USDC</small></div>' +
+      '<p class="fc-meta"><b>' + esc(r.agentName || opsName(state)) + '</b> wants to pay the merchant. ' +
+        'This is above your <b>' + state.threshold + ' USDC</b> threshold, so the contract is holding it. ' +
+        'Approve and it pays immediately; reject and it can never go through.</p>' +
+      '<div class="fc-actions">' +
+        '<button class="btn btn-approve" onclick="decideLive(' + r.id + ',true,this)">✓ Approve</button>' +
+        '<button class="btn btn-reject" onclick="decideLive(' + r.id + ',false,this)">✕ Reject</button>' +
+      '</div>' +
+      '<div class="fc-result" id="fc-result" aria-live="polite"></div>' +
+      '<p class="fc-note">Testnet demo — just approve, no wallet signing needed.<br>' +
+        'One approval = one payment. Approvals can\'t be reused.</p>';
+    openModal("approval");
+  };
+
+  window.decideLive = function(id, approve, btn){
+    var card = document.getElementById("float-card");
+    card.querySelectorAll("button").forEach(function(b){ b.disabled = true; });
+    btn.textContent = approve ? "Approving + paying…" : "Rejecting…";
+    fetch("/api/decide", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ id: id, approve: approve }) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        var res = document.getElementById("fc-result");
+        res.style.display = "block";
+        if (approve){
+          res.innerHTML = '<span style="color:var(--green);font-weight:800">✓ Approved and paid ' +
+            fmt(j.amount) + ' USDC</span><br><a href="' + EXPLORER + j.payTx +
+            '" target="_blank" rel="noopener">View payment transaction on explorer ↗</a>';
+          toast("Approved — " + fmt(j.amount) + " USDC paid, approval consumed.");
+        } else {
+          res.innerHTML = '<span style="color:var(--rose);font-weight:800">✕ Rejected — payment cancelled</span><br>' +
+            '<a href="' + EXPLORER + j.rejectTx + '" target="_blank" rel="noopener">View reject transaction on explorer ↗</a>';
+          toast("Rejected — that payment can never go through.");
+        }
+        card.querySelector(".fc-actions").style.display = "none";
+        var close = document.createElement("button");
+        close.className = "btn btn-ghost btn-block"; close.style.marginTop = "18px";
+        close.textContent = "Done";
+        close.onclick = function(){ closeModal("approval"); refresh(); };
+        card.appendChild(close);
+        refresh();
+      }).catch(function(e){
+        toast("Failed: " + e.message);
+        closeModal("approval"); refresh();
+      });
+  };
+
+  window.copyAddress = function(btn){
+    var addr = state && state.wallet;
+    if (!addr) return;
+    function done(){ btn.textContent = "✓ Copied"; toast("Account address copied.");
+      setTimeout(function(){ btn.textContent = "⧉ Copy account address"; }, 2200); }
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(addr).then(done).catch(function(){ fallback(); });
+    } else fallback();
+    function fallback(){
+      var ta = document.createElement("textarea");
+      ta.value = addr; document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); done(); }
+      catch(_){ toast("Copy failed — address: " + addr); }
+      ta.remove();
+    }
+  };
+
+  window.saveSettings = function(btn){
+    var body = { displayName: document.getElementById("display-name") ?
+        document.getElementById("display-name").value : undefined, agentNames: {} };
+    ["research","shopping","ops"].forEach(function(k){
+      var el = document.getElementById("agent-" + k);
+      if (el) body.agentNames[k] = el.value;
+    });
+    btn.disabled = true;
+    fetch("/api/settings", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(body) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        toast("Saved.");
+        return refresh();
+      }).catch(function(e){ toast(e.message); btn.disabled = false; });
+  };
+
+  window.logout = function(){
+    if (!confirm("Log out of this demo account? Its keys are deleted from the server and this session ends for good.")) return;
+    fetch("/api/logout", { method: "POST" }).then(function(){
+      state = null; seenPending = {}; firstLoad = true;
+      toast("Logged out. Create a fresh demo account any time.");
+      refresh().then(function(){ go("/"); });
+    }).catch(function(){ toast("Logout failed — try again."); });
+  };
+
+  refresh();
+  setInterval(function(){ if (state && state.mode === "live") refresh(); }, 20000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+[package]
+name = "multisig-approval-policy-example"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+version = "0.8.0"
+
+[package.metadata.stellar]
+cargo_inherit = true
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = "28.0.0"
+# OpenZeppelin stellar-accounts (smart account + Policy trait). In the
+# upstream workspace this is a path dependency (packages/accounts); for a
+# standalone build point it at a checkout of
+# https://github.com/OpenZeppelin/stellar-contracts
+stellar-accounts = { git = "https://github.com/OpenZeppelin/stellar-contracts", package = "stellar-accounts" }
+
+[dev-dependencies]
+soroban-sdk = { version = "28.0.0", features = ["testutils"] }
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+debug-assertions = false
+panic = "abort"
+codegen-units = 1
+lto = true
