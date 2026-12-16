@@ -256,11 +256,11 @@ function rateLimitInfo(ip) {
   while (provisionLog.length && now - provisionLog[0].at > HOUR) provisionLog.shift();
   const mine = provisionLog.filter((e) => e.ip === ip);
   let retryAfterSeconds = 0;
-  if (mine.length >= PROVISION_PER_IP_PER_HOUR) {
+  if (PROVISION_PER_IP_PER_HOUR > 0 && mine.length >= PROVISION_PER_IP_PER_HOUR) {
     retryAfterSeconds = Math.max(retryAfterSeconds,
       Math.ceil((mine[0].at + HOUR - now) / 1000));
   }
-  if (provisionLog.length >= PROVISION_GLOBAL_PER_HOUR) {
+  if (PROVISION_GLOBAL_PER_HOUR > 0 && provisionLog.length >= PROVISION_GLOBAL_PER_HOUR) {
     retryAfterSeconds = Math.max(retryAfterSeconds,
       Math.ceil((provisionLog[0].at + HOUR - now) / 1000));
   }
@@ -321,10 +321,17 @@ async function provision(session, step) {
       xdr.ScVal.scvString(key),
       nativeToScVal(latest + 120960, { type: "u32" }),
       xdr.ScVal.scvVec([signerVal(a.kp)]),
+      // Soroban map keys must be in sorted order or the host rejects the
+      // call with Error(Object, InvalidInput). Address keys sort by their
+      // raw contract-id bytes, not by the strkey text — sort explicitly so
+      // an env-overridden policy address cannot silently break provisioning.
       xdr.ScVal.scvMap([
-        new xdr.ScMapEntry({ key: new Address(APPROVAL_POLICY).toScVal(), val: approvalParams }),
-        new xdr.ScMapEntry({ key: new Address(SPENDING_POLICY).toScVal(), val: params }),
-      ]),
+        [APPROVAL_POLICY, approvalParams],
+        [SPENDING_POLICY, params],
+      ].sort((a, b) => Buffer.compare(
+        Buffer.from(new Address(a[0]).toScVal().address().contractId()),
+        Buffer.from(new Address(b[0]).toScVal().address().contractId())))
+        .map(([addr, val]) => new xdr.ScMapEntry({ key: new Address(addr).toScVal(), val }))),
     ], 0, session.owner);
   }
 
@@ -384,7 +391,10 @@ async function sessionState(session) {
       { key: "shopping", name: agentName(session, "shopping", "Shopping Agent"), ...shopping },
       { key: "ops", name: agentName(session, "ops", "Ops Agent"), ...ops },
     ],
-    requests, pending: requests.filter((r) => r.status === 0),
+    // Status 1 = approved but not yet executed (payment failed after the
+    // approve tx). Keep it in the queue so the user can tap Approve again
+    // to execute it instead of it vanishing while still unpaid.
+    requests, pending: requests.filter((r) => r.status === 0 || r.status === 1),
     receipts: session.receipts.slice().reverse(),
     fetchedAt: new Date().toISOString(),
   };
@@ -483,9 +493,11 @@ async function decide(session, id, approve) {
   const meta = (session.requestMeta || {})[id] || { agent: "ops" };
   const req = await simulate(APPROVAL_POLICY, "get_request",
     [nativeToScVal(BigInt(id), { type: "u64" })]);
-  if (Number(req.status) !== 0) throw new Error("request is not pending");
+  const status = Number(req.status);
+  if (status !== 0 && status !== 1) throw new Error("request is not pending");
   const amount = toUsdc(req.amount);
   if (!approve) {
+    if (status === 1) throw new Error("request already approved — tap Approve to execute the payment");
     const rj = await submit(Operation.invokeContractFunction({
       contract: APPROVAL_POLICY, function: "reject",
       args: [nativeToScVal(BigInt(id), { type: "u64" })],
@@ -494,13 +506,20 @@ async function decide(session, id, approve) {
     return { action: "rejected", id, amount, rejectTx: rj.hash };
   }
   await checkPayable(session, meta.agent, amount);
-  const ap = await submit(Operation.invokeContractFunction({
-    contract: APPROVAL_POLICY, function: "approve",
-    args: [nativeToScVal(BigInt(id), { type: "u64" })],
-  }), session.owner);
-  session.receipts.push({ title: "Request approved by you", amount, hash: ap.hash, kind: "approved", at: Date.now() });
+  let approveTx = null;
+  if (status === 0) {
+    const ap = await submit(Operation.invokeContractFunction({
+      contract: APPROVAL_POLICY, function: "approve",
+      args: [nativeToScVal(BigInt(id), { type: "u64" })],
+    }), session.owner);
+    approveTx = ap.hash;
+    session.receipts.push({ title: "Request approved by you", amount, hash: ap.hash, kind: "approved", at: Date.now() });
+  }
+  // If this payment fails, the request stays APPROVED on-chain and the
+  // queue keeps showing it (status 1) so Approve can be retried — the
+  // approval is exact-match and consumed once, so retry cannot double-pay.
   const pay = await agentPay(session, meta.agent, amount);
-  return { action: "approved+paid", id, amount, approveTx: ap.hash, payTx: pay.hash };
+  return { action: "approved+paid", id, amount, approveTx, payTx: pay.hash };
 }
 
 // Custom cap: set_spending_limit on the spending policy, authorized by the
@@ -527,15 +546,27 @@ async function setCap(session, key, cap) {
 async function setThreshold(session, threshold) {
   const amt = parseAmount(threshold, "threshold", 0, 1000);
   const hashes = [];
-  for (const key of ["ops", "research", "shopping"]) {
-    const a = session.agents[key];
-    const r = await submit(Operation.invokeContractFunction({
-      contract: APPROVAL_POLICY, function: "set_threshold",
-      args: [new Address(session.wallet).toScVal(),
-        nativeToScVal(a.rule, { type: "u32" }),
-        nativeToScVal(stroops(amt), { type: "i128" })],
-    }), session.owner);
-    hashes.push(r.hash);
+  try {
+    for (const key of ["ops", "research", "shopping"]) {
+      const a = session.agents[key];
+      const r = await submit(Operation.invokeContractFunction({
+        contract: APPROVAL_POLICY, function: "set_threshold",
+        args: [new Address(session.wallet).toScVal(),
+          nativeToScVal(a.rule, { type: "u32" }),
+          nativeToScVal(stroops(amt), { type: "i128" })],
+      }), session.owner);
+      hashes.push(r.hash);
+    }
+  } catch (e) {
+    // Partial failure: some rules may already carry the new threshold.
+    // Re-sync the session value from chain so payment routing never uses
+    // a stale threshold that disagrees with the contract.
+    try {
+      const cfg = await simulate(APPROVAL_POLICY, "get_config",
+        [new Address(session.wallet).toScVal(), nativeToScVal(1, { type: "u32" })]);
+      session.threshold = toUsdc(cfg.threshold);
+    } catch {}
+    throw e;
   }
   session.threshold = amt;
   session.receipts.push({ title: `Approval threshold set to ${amt} USDC`, amount: amt,
@@ -559,8 +590,10 @@ const sessionOf = (req) => {
   const m = /(?:^|;\s*)ac_session=([a-f0-9]{32})/.exec(req.headers.cookie || "");
   return m ? sessions.get(m[1]) : null;
 };
+// Last X-Forwarded-For entry is the one the platform edge appended; the
+// first is client-supplied and spoofable, which would bypass per-IP limits.
 const clientIp = (req) => (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?")
-  .toString().split(",")[0].trim();
+  .toString().split(",").pop().trim();
 
 http.createServer(async (req, res) => {
   try {
@@ -570,7 +603,13 @@ http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       return res.end(page());
     }
-    if (url.pathname === "/healthz") return json(res, 200, { ok: true, sessions: sessions.size, pool: poolState });
+    if (url.pathname === "/healthz") {
+      const now = Date.now();
+      const inWindow = provisionLog.filter((e) => now - e.at <= HOUR);
+      return json(res, 200, { ok: true, sessions: sessions.size, pool: poolState,
+        provisionLastHour: inWindow.length,
+        provisionIpsLastHour: new Set(inWindow.map((e) => e.ip)).size });
+    }
     if (url.pathname === "/api/state" && req.method === "GET") {
       const s = sessionOf(req);
       return json(res, 200, s && s.ready ? await sessionState(s) : EXAMPLE_STATE);
@@ -599,6 +638,7 @@ http.createServer(async (req, res) => {
       }
       const logEntry = { ip, at: Date.now() };
       provisionLog.push(logEntry);
+      console.log(`provision start ip=${ip} inWindow=${provisionLog.length}`);
       const id = crypto.randomBytes(16).toString("hex");
       const session = { id, ready: false, requestIds: [], requestMeta: {}, receipts: [], threshold: THRESHOLD_USDC, createdAt: Date.now() };
       sessions.set(id, session);
@@ -611,8 +651,10 @@ http.createServer(async (req, res) => {
           if (typeof idx === "number") job.stepIndex = Math.max(job.stepIndex, idx);
           job.updatedAt = Date.now();
         }))
-        .then(() => { job.done = true; job.stepIndex = 5; job.updatedAt = Date.now(); persistSessions(); checkPool(); })
+        .then(() => { job.done = true; job.stepIndex = 5; job.updatedAt = Date.now(); persistSessions(); checkPool();
+          console.log(`provision ok ip=${ip} wallet=${session.wallet}`); })
         .catch((e) => {
+          console.error(`provision failed ip=${ip}:`, String(e.message || e).slice(0, 200));
           job.done = true; job.error = String(e.message || e).slice(0, 200);
           job.updatedAt = Date.now(); sessions.delete(id);
           // A failed provisioning should not eat the visitor's quota.
