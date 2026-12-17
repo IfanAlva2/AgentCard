@@ -267,7 +267,10 @@
   <section class="hero"><div>
     <span class="eyebrow">A corporate card for AI agents</span>
     <h1>Your agents can spend.<br><span class="grad">You stay in control.</span></h1>
-    <p class="lead">Loading your AgentCard from Stellar testnet…</p>
+    <p class="lead">Each AI agent gets its own USDC <b>cap</b> on Stellar. Small payments are
+      automatic; anything over your threshold <b>waits for your approval</b> — enforced by contract.</p>
+    <p class="cta-note" role="status">Loading… preparing your demo account with 3 agents
+      (Research, Shopping, Ops) on Stellar testnet.</p>
   </div></section>
 </div></div>
 
@@ -276,7 +279,7 @@
   <div class="modal">
     <h3 id="onboard-title">Get your AgentCard</h3>
     <p>Try it now with your own free demo account on Stellar testnet — your own agents,
-      budgets and approval queue. Nobody else can spend from it.</p>
+      caps and approval queue. Nobody else can spend from it.</p>
     <button class="wallet-opt" onclick="provision()">
       <span class="w-ic" style="background:var(--grad)">▶</span>
       <span>Create my demo account<small>Funded with 80 testnet USDC. No wallet, no sign-up, under a minute.</small></span>
@@ -291,7 +294,7 @@
       <span>Create a new wallet<small>For people new to Stellar — not wired up in this testnet demo yet.</small></span>
     </button>
     <div class="custody"><span>Testnet only — demo funds have no real value. In the full product you keep
-      custody of your funds; AgentCard only enforces the budgets you set.</span></div>
+      custody of your funds; AgentCard only enforces the caps you set.</span></div>
     <button class="btn btn-ghost btn-block" style="margin-top:18px" onclick="closeModal('onboard')">Close</button>
   </div>
 </div>
@@ -300,7 +303,8 @@
 <div class="overlay" id="provisioning" role="dialog" aria-modal="true" aria-labelledby="prov-title">
   <div class="modal">
     <h3 id="prov-title">Creating your AgentCard</h3>
-    <p>Your own smart account is being deployed on Stellar testnet. This takes under a minute.</p>
+    <p>Preparing your own demo account on Stellar testnet: a smart account, 3 agents with their
+      own caps, and demo USDC in the treasury. This takes under a minute.</p>
     <ul class="steps-live" id="prov-steps"></ul>
     <p id="prov-note" style="margin-top:14px"></p>
   </div>
@@ -539,17 +543,106 @@
       : '<div class="receipt">' + inner + '</div>';
   }
 
+
+  /* GROUPING-START */
+  // One payment = one history group. An approved payment produces three
+  // receipts (request -> approved -> paid); shown as equal rows they read
+  // as three payments. Group by requestId when present; legacy receipts
+  // (before requestId existed) group by an open request of the same amount.
+  function groupReceipts(receiptsNewestFirst){
+    var chrono = receiptsNewestFirst.slice().reverse();
+    var groups = [], byRequest = {}, openLegacy = [];
+    function statusOf(items){
+      var kinds = items.map(function(i){ return i.kind; });
+      if (kinds.indexOf("paid") >= 0) return "paid";
+      if (kinds.indexOf("rejected") >= 0) return "rejected";
+      if (kinds.indexOf("approved") >= 0) return "approved";
+      if (kinds.indexOf("request") >= 0) return "requested";
+      return items[items.length - 1].kind || "paid";
+    }
+    chrono.forEach(function(r){
+      var g = null;
+      if (r.requestId != null) {
+        g = byRequest[r.requestId];
+        if (!g) { g = { items: [] }; byRequest[r.requestId] = g; groups.push(g); }
+      } else if (r.kind === "approved" || r.kind === "rejected" || r.kind === "paid") {
+        // Attach to the oldest still-open legacy request of the same amount
+        // that started before this step.
+        for (var i = 0; i < openLegacy.length; i++) {
+          var cand = openLegacy[i];
+          var started = cand.items[0].at || 0;
+          if (cand.amount === r.amount && started <= (r.at || 0) &&
+              statusOf(cand.items) !== "paid" && statusOf(cand.items) !== "rejected") {
+            g = cand; break;
+          }
+        }
+        if (!g) { g = { items: [] }; groups.push(g); }
+      } else {
+        g = { items: [] }; groups.push(g);
+        if (r.kind === "request") openLegacy.push(g);
+      }
+      g.items.push(r);
+      if (g.amount == null && r.amount != null) g.amount = r.amount;
+    });
+    groups.forEach(function(g){
+      g.status = statusOf(g.items);
+      g.at = g.items[g.items.length - 1].at || 0;
+    });
+    return groups.reverse(); // newest first
+  }
+  function groupMatches(g, f){
+    if (f === "all") return true;
+    var kinds = g.items.map(function(i){ return i.kind; });
+    if (f === "payments") return kinds.indexOf("paid") >= 0 || kinds.indexOf("fund") >= 0;
+    if (f === "approvals") return kinds.indexOf("request") >= 0 ||
+      kinds.indexOf("approved") >= 0 || kinds.indexOf("rejected") >= 0;
+    if (f === "blocked") return kinds.indexOf("blocked") >= 0;
+    return true;
+  }
+  /* GROUPING-END */
+
+  function groupHTML(g){
+    if (g.items.length === 1) return receiptHTML(g.items[0]);
+    var paid = g.items.filter(function(i){ return i.kind === "paid"; })[0];
+    var req = g.items.filter(function(i){ return i.kind === "request"; })[0];
+    var title = g.status === "paid" ? (paid ? paid.title : "Payment") + " — approved by you"
+      : g.status === "rejected" ? "Payment rejected by you"
+      : g.status === "approved" ? "Approved — payment pending"
+      : "Approval requested";
+    var pill = g.status === "paid" ? '<span class="pill pill-live">PAID</span>'
+      : g.status === "rejected" ? '<span class="pill pill-blocked">REJECTED</span>'
+      : '<span class="pill pill-wait">' + (g.status === "approved" ? "APPROVED" : "PENDING") + '</span>';
+    var steps = g.items.map(function(i){
+      var label = i.kind === "request" ? "Requested" : i.kind === "approved" ? "Approved by you"
+        : i.kind === "rejected" ? "Rejected by you" : i.kind === "paid" ? "Paid" : i.title;
+      return '<div class="r-sub">' + esc(label) + (i.at ? " · " + when(i.at) : "") +
+        (i.hash ? ' · <a href="' + EXPLORER + i.hash + '" target="_blank" rel="noopener">tx ' +
+          i.hash.slice(0,8) + '… ↗</a>' : "") + '</div>';
+    }).join("");
+    return '<div class="receipt"><div class="r-icon' +
+      (g.status === "rejected" ? " blocked" : g.status === "paid" ? "" : " wait") + '">' +
+      (g.status === "paid" ? "✓" : g.status === "rejected" ? "✕" : "⏳") + '</div>' +
+      '<div class="r-main"><div class="r-title">' + esc(title) + '</div>' + steps + '</div>' +
+      '<div class="r-right">' + (g.amount != null
+        ? '<div class="r-amt num">' + (g.status === "paid" ? "−" : "") + fmt(g.amount) + ' USDC</div>' : "") +
+      pill + '</div></div>';
+  }
+
   function agentHTML(a, live){
     var pct = a.cap ? Math.min(100, Math.round(a.used / a.cap * 100)) : 0;
-    var pill = a.key === "ops" ? '<span class="pill pill-wait">APPROVAL &gt; ' + state.threshold + '</span>' :
-      pct >= 75 ? '<span class="pill pill-wait">ALMOST AT CAP</span>' : '<span class="pill pill-live">● LIVE</span>';
+    // One badge rule for every agent: if the cap itself is at/below the
+    // approval threshold, payments can never reach approval (auto-only);
+    // otherwise anything over the threshold waits for approval.
+    var pill = a.cap <= state.threshold
+      ? '<span class="pill pill-live">AUTO-ONLY · CAP ≤ ' + state.threshold + '</span>'
+      : '<span class="pill pill-wait">APPROVAL &gt; ' + state.threshold + '</span>';
     return '<article class="agent">' +
       '<div class="agent-head"><div class="agent-icon" style="background:' + AGENT_STYLE[a.key] + '">' +
         esc(initials(a.name)) + '</div>' +
         '<div><h3>' + esc(a.name) + '</h3><p>' + AGENT_SUB[a.key] + '</p></div>' + pill + '</div>' +
       '<div class="amounts"><span class="used num">' + fmt(a.used) + ' <small>USDC spent</small></span>' +
         '<span class="cap">of ' + fmt(a.cap) + ' cap</span></div>' +
-      '<div class="bar" role="img" aria-label="' + pct + ' percent of budget used"><i class="' +
+      '<div class="bar" role="img" aria-label="' + pct + ' percent of cap used"><i class="' +
         (pct >= 75 ? "warn" : "") + '" style="width:' + pct + '%"></i></div>' +
       '<div class="agent-foot"><span><b>' + fmt(Math.max(a.cap - a.used, 0)) + ' USDC</b> left this period</span>' +
         '<span>' + pct + '% used</span></div>' +
@@ -584,7 +677,7 @@
       '<section class="hero"><div>' +
         '<span class="eyebrow">A corporate card for AI agents</span>' +
         '<h1>Your agents can spend.<br><span class="grad">You stay in control.</span></h1>' +
-        '<p class="lead">AgentCard gives each AI agent its own budget in USDC on Stellar. ' +
+        '<p class="lead">AgentCard gives each AI agent its own cap in USDC on Stellar. ' +
         'Small payments go through automatically. Anything over your threshold <b>stops and waits ' +
         'for your approval</b> — enforced by the contract, not by trust.</p>' +
         '<div class="cta-row">' +
@@ -601,7 +694,7 @@
       '<section class="steps" id="how" aria-label="How it works">' +
         '<div class="step"><div class="n">1</div><h3>Get your card</h3><p>One click creates <b>your own demo account</b> ' +
           'on testnet, funded with demo USDC. Later: connect — or create — your own Stellar wallet.</p></div>' +
-        '<div class="step"><div class="n">2</div><h3>Set each agent\'s budget</h3><p>Research, shopping, ops — ' +
+        '<div class="step"><div class="n">2</div><h3>Set each agent\'s cap</h3><p>Research, shopping, ops — ' +
           'each agent gets its own cap. <b>The contract rejects</b> any payment that would pass it.</p></div>' +
         '<div class="step"><div class="n">3</div><h3>Approve the big ones</h3><p>Payments over your threshold ' +
           'land in your approval queue. <b>Approve and it pays; reject and it never happens.</b></p></div>' +
@@ -621,7 +714,7 @@
       '<section class="agents">' + s.agents.map(function(a){ return agentHTML(a, false); }).join("") + '</section>' +
 
       '<section class="final-cta"><h2>Give your first agent a card today</h2>' +
-        '<p>Start free on Stellar testnet with demo USDC. Set a budget, then watch the contract ' +
+        '<p>Start free on Stellar testnet with demo USDC. Set a cap, then watch the contract ' +
         'say no when an agent tries to overspend.</p>' +
         (live
           ? '<a class="btn btn-cta" href="/app/dashboard" data-nav>Open my dashboard →</a>'
@@ -658,7 +751,7 @@
       '</div></aside>' +
       '<main>' +
         '<div class="topbar"><div class="hello"><b>Welcome back, ' + esc(name.split(" ")[0]) + '.</b> ' +
-          'One treasury, every agent on a budget.</div><div class="spacer"></div>' +
+          'One treasury, every agent on a cap.</div><div class="spacer"></div>' +
           '<span class="wallet-chip"><span class="dot"></span> ' + short(s.wallet) + '</span>' +
           '<button class="bell" onclick="bellClick()" aria-label="Approval notifications">🔔' +
             (s.pending.length ? '<span class="n">' + s.pending.length + '</span>' : '') + '</button>' +
@@ -681,12 +774,13 @@
         return '<div class="request"><div class="req-top"><div class="req-amt num">' + fmt(r.amount) +
           ' <small>USDC</small></div><span class="pill pill-wait">PENDING · YOURS</span></div>' +
           '<p class="req-meta"><b>' + esc(r.agentName || opsName(s)) + '</b> → Merchant<br>' +
-          'Request #' + r.id + ' · held by the approval contract</p>' +
+          'Request #' + r.id + ' · to demo merchant ' + esc(short(s.merchant)) +
+          ' · held by the approval contract</p>' +
           '<div class="req-actions"><button class="btn btn-approve btn-sm" onclick="openApproval(' + r.id + ')">' +
           'Review &amp; decide</button></div></div>';
       }).join("");
     }
-    var recent = s.receipts.slice(0, 5);
+    var recent = groupReceipts(s.receipts).slice(0, 5);
     return '<h1 class="page-title">Dashboard</h1>' +
       '<p class="page-sub">Your treasury, your agents, and anything waiting for your decision — live from Stellar testnet.</p>' +
       '<section class="treasury"><div><div class="lbl">Treasury balance</div>' +
@@ -697,7 +791,7 @@
         '<div class="stat"><div class="lbl">Approval threshold</div><div class="v num">' + s.threshold + ' USDC</div></div>' +
         '<div class="spacer"></div>' +
         '<span class="pill pill-live"><span class="dot" style="width:7px;height:7px"></span> Caps enforced on-chain</span></section>' +
-      '<div class="section-head"><h2>My agents</h2><span>budgets reset every ~24 hours · rename in Settings</span></div>' +
+      '<div class="section-head"><h2>My agents</h2><span>caps reset every ~24 hours · rename in Settings</span></div>' +
       '<section class="agents">' + s.agents.map(function(a){ return agentHTML(a, true); }).join("") + '</section>' +
       '<div class="section-head"><h2>Needs your decision</h2><span>only you can release these</span></div>' +
       '<section class="split"><div class="panel"><h3>Approval queue</h3>' +
@@ -705,7 +799,7 @@
         queue + '</div>' +
       '<div class="panel"><h3>Recent activity</h3>' +
         '<p class="hint">Every item is on-chain — click any transaction to verify it on the explorer.</p>' +
-        (recent.length ? recent.map(receiptHTML).join("") : '<div class="empty">No activity yet.</div>') +
+        (recent.length ? recent.map(groupHTML).join("") : '<div class="empty">No activity yet.</div>') +
         '<a class="btn btn-ghost btn-sm" style="margin-top:16px" href="/app/history" data-nav>See full history →</a>' +
       '</div></section>';
   }
@@ -740,26 +834,20 @@
   }
 
   var FILTERS = [["all","All"],["payments","Payments"],["approvals","Approvals"],["blocked","Blocked"]];
-  function filterMatch(r, f){
-    if (f === "all") return true;
-    if (f === "payments") return r.kind === "paid" || r.kind === "fund";
-    if (f === "approvals") return r.kind === "request" || r.kind === "approved" || r.kind === "rejected";
-    if (f === "blocked") return r.kind === "blocked";
-    return true;
-  }
   window.setFilter = function(f){ historyFilter = f; render(); };
 
   function historyHTML(s){
-    var rows = s.receipts.filter(function(r){ return filterMatch(r, historyFilter); });
+    var groups = groupReceipts(s.receipts);
+    var rows = groups.filter(function(g){ return groupMatches(g, historyFilter); });
     return '<h1 class="page-title">History</h1>' +
       '<p class="page-sub">Everything your card has done — payments, approvals and blocked attempts. ' +
       'Click any transaction to see the real proof on stellar.expert.</p>' +
       '<div class="filters">' + FILTERS.map(function(f){
-        var n = s.receipts.filter(function(r){ return filterMatch(r, f[0]); }).length;
+        var n = groups.filter(function(g){ return groupMatches(g, f[0]); }).length;
         return '<button class="chip' + (historyFilter === f[0] ? " active" : "") +
           '" onclick="setFilter(\'' + f[0] + '\')">' + f[1] + ' · ' + n + '</button>';
       }).join("") + '</div>' +
-      '<div class="panel">' + (rows.length ? rows.map(receiptHTML).join("") :
+      '<div class="panel">' + (rows.length ? rows.map(groupHTML).join("") :
         '<div class="empty">Nothing here yet' + (historyFilter === "blocked"
           ? ' — no agent has tried to overspend. Try paying past a cap from the Dashboard.'
           : '.') + '</div>') + '</div>';
@@ -872,7 +960,7 @@
 
   /* ---------------- actions ---------------- */
   var PROV_STEPS = ["Creating your demo keys", "Funding your owner wallet", "Deploying your smart account",
-    "Setting agent budgets", "Funding your treasury", "Your AgentCard is live"];
+    "Setting agent caps", "Funding your treasury", "Your AgentCard is live"];
   var provInFlight = false;   // double-click guard: one job, one loading UI
   var provIdx = 0;            // monotonic: steps never move backwards
   var provLabel = PROV_STEPS[0];
@@ -882,7 +970,7 @@
     else if (current) {
       var guess = 0;
       PROV_STEPS.forEach(function(t, i){ if (current.indexOf(t.split(" ").slice(0,2).join(" ")) === 0) guess = i; });
-      if (/budget/i.test(current)) guess = 3;
+      if (/cap/i.test(current)) guess = 3;
       if (/treasury/i.test(current)) guess = 4;
       if (/live/i.test(current)) guess = 5;
       idx = Math.max(idx, guess);
@@ -1039,7 +1127,9 @@
     document.getElementById("float-card").innerHTML =
       '<div class="fc-eyebrow">⏳ Approval needed · request #' + r.id + '</div>' +
       '<div class="fc-amt num">' + fmt(r.amount) + ' <small>USDC</small></div>' +
-      '<p class="fc-meta"><b>' + esc(r.agentName || opsName(state)) + '</b> wants to pay the merchant. ' +
+      '<p class="fc-meta"><b>' + esc(r.agentName || opsName(state)) + '</b> wants to pay the ' +
+        '<b>demo merchant</b> (' + esc(short(state.merchant)) + ') — the testnet shop every agent ' +
+        'payment goes to in this demo. ' +
         'This is above your <b>' + state.threshold + ' USDC</b> threshold, so the contract is holding it. ' +
         'Approve and it pays immediately; reject and it can never go through.</p>' +
       '<div class="fc-actions">' +

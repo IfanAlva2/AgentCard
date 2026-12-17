@@ -18,7 +18,7 @@ USDC on testnet).
 1. Open the live demo and tap **Try / Get AgentCard**.
 2. You get your own demo account — your own smart account on testnet,
    funded with 80 demo USDC, three agents with their own caps
-   (Research 30, Shopping 10, Ops 100 USDC) and an approval threshold
+   (Research 30, Shopping 10, Ops 50 USDC) and an approval threshold
    of 25 USDC. No wallet, no sign-up, nothing shared with other visitors.
 3. Pay a small amount as an agent — it executes instantly. Pay above the
    threshold — it lands in your approval queue as a floating card;

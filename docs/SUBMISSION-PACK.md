@@ -16,7 +16,7 @@ Never fake a payment — every payment shown is a real testnet tx.
 |---|---|---|
 | 0:00–0:20 | Landing page, hero + 3D card | "AI agents need to pay for data, APIs and compute. Giving an agent a raw wallet key means it can spend everything. AgentCard gives each agent a corporate card instead — on Stellar." |
 | 0:20–0:45 | Tap Try / Get AgentCard, account provisions (sped up, labelled) | "No wallet, no sign-up. You get your own smart account on Stellar testnet, funded with 80 demo USDC, and three agents, each with its own spending cap." |
-| 0:45–1:10 | Dashboard: agent cards, caps, usage bars | "Research can spend 30, Shopping 10, Ops 100. The caps are not server rules — a Soroban policy on the smart account enforces them, so an agent cannot bypass them." |
+| 0:45–1:10 | Dashboard: agent cards, caps, usage bars | "Research can spend 30, Shopping 10, Ops 50. The caps are not server rules — a Soroban policy on the smart account enforces them, so an agent cannot bypass them." |
 | 1:10–1:35 | Small payment (e.g. 5 USDC) executes instantly | "Small payments just work. Five USDC, paid instantly, real Circle USDC on testnet." |
 | 1:35–2:15 | Large payment (above 25 threshold) → floating approval card → Approve → pays | "Above the 25 USDC threshold, the contract stops the payment and asks a human. I approve — and only this exact payment, this amount, this recipient, can now go through. One approval, one payment." |
 | 2:15–2:35 | Overspend attempt → contract rejects | "And if an agent tries to overspend its cap, the contract rejects it outright. Nobody has to trust the dashboard." |

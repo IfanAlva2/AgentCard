@@ -278,7 +278,7 @@ async function provision(session, step) {
   step("Creating your demo keys", 0);
   session.owner = Keypair.random();
   session.agents = {
-    ops: { name: "Ops Agent", kp: Keypair.random(), rule: 1, cap: 100 },
+    ops: { name: "Ops Agent", kp: Keypair.random(), rule: 1, cap: 50 },
     research: { name: "Research Agent", kp: Keypair.random(), rule: 2, cap: 30 },
     shopping: { name: "Shopping Agent", kp: Keypair.random(), rule: 3, cap: 10 },
   };
@@ -297,7 +297,7 @@ async function provision(session, step) {
       new Address(APPROVAL_POLICY).toScVal(),
       nativeToScVal(stroops(THRESHOLD_USDC), { type: "i128" }),
       new Address(session.owner.publicKey()).toScVal(),
-      nativeToScVal(stroops(100), { type: "i128" }),
+      nativeToScVal(stroops(50), { type: "i128" }),
       nativeToScVal(17280, { type: "u32" }), nativeToScVal(120960, { type: "u32" }),
     ],
   }), fee);
@@ -306,7 +306,7 @@ async function provision(session, step) {
 
   for (const key of ["research", "shopping"]) {
     const a = session.agents[key];
-    step(`Setting ${a.name} budget (${a.cap} USDC cap)`, 3);
+    step(`Setting ${a.name} cap (${a.cap} USDC)`, 3);
     const latest = (await server.getLatestLedger()).sequence;
     const params = xdr.ScVal.scvMap([
       new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("period_ledgers"), val: nativeToScVal(17280, { type: "u32" }) }),
@@ -380,7 +380,7 @@ async function sessionState(session) {
     session.threshold = threshold;
   } catch {}
   return {
-    mode: "live", network: "Stellar testnet", threshold,
+    mode: "live", network: "Stellar testnet", threshold, merchant: MERCHANT,
     wallet: session.wallet, owner: session.owner.publicKey(),
     displayName: session.displayName || "Demo User",
     deployTx: session.deployTx || null, fundTx: session.fundTx || null,
@@ -401,12 +401,12 @@ async function sessionState(session) {
 }
 
 const EXAMPLE_STATE = {
-  mode: "example", network: "Stellar testnet", threshold: THRESHOLD_USDC,
+  mode: "example", network: "Stellar testnet", threshold: THRESHOLD_USDC, merchant: MERCHANT,
   treasury: { total: 77 },
   agents: [
     { key: "research", name: "Research Agent", used: 25, cap: 30 },
     { key: "shopping", name: "Shopping Agent", used: 8, cap: 10 },
-    { key: "ops", name: "Ops Agent", used: 40, cap: 100 },
+    { key: "ops", name: "Ops Agent", used: 40, cap: 50 },
   ],
   requests: [], pending: [], receipts: [],
 };
@@ -422,7 +422,7 @@ function parseAmount(value, label = "amount", min = 0.01, max = 1000) {
   return rounded;
 }
 
-async function agentPay(session, key, amount) {
+async function agentPay(session, key, amount, requestId = null) {
   const a = session.agents[key];
   if (!a) throw new Error("unknown agent");
   const amt = parseAmount(amount);
@@ -440,7 +440,7 @@ async function agentPay(session, key, amount) {
     }
     throw e;
   }
-  session.receipts.push({ title: `${name} paid`, amount: amt, hash: r.hash, kind: "paid", at: Date.now() });
+  session.receipts.push({ title: `${name} paid`, amount: amt, hash: r.hash, kind: "paid", at: Date.now(), agent: key, ...(requestId ? { requestId } : {}) });
   return { hash: r.hash, amount: amt, agent: name };
 }
 
@@ -475,7 +475,7 @@ async function createRequest(session, key = "ops", amount = DEMO_REQUEST_USDC) {
   session.requestMeta[id] = { agent: key };
   const name = agentName(session, key, a.name);
   session.receipts.push({ title: `${name} requested approval (#${id})`,
-    amount: amt, hash: r.hash, kind: "request", at: Date.now() });
+    amount: amt, hash: r.hash, kind: "request", at: Date.now(), requestId: id, agent: key });
   return { id, hash: r.hash, amount: amt, agent: name, routed: "approval" };
 }
 
@@ -502,7 +502,7 @@ async function decide(session, id, approve) {
       contract: APPROVAL_POLICY, function: "reject",
       args: [nativeToScVal(BigInt(id), { type: "u64" })],
     }), session.owner);
-    session.receipts.push({ title: "Request rejected by you", amount, hash: rj.hash, kind: "rejected", at: Date.now() });
+    session.receipts.push({ title: "Request rejected by you", amount, hash: rj.hash, kind: "rejected", at: Date.now(), requestId: id, agent: meta.agent });
     return { action: "rejected", id, amount, rejectTx: rj.hash };
   }
   await checkPayable(session, meta.agent, amount);
@@ -513,12 +513,12 @@ async function decide(session, id, approve) {
       args: [nativeToScVal(BigInt(id), { type: "u64" })],
     }), session.owner);
     approveTx = ap.hash;
-    session.receipts.push({ title: "Request approved by you", amount, hash: ap.hash, kind: "approved", at: Date.now() });
+    session.receipts.push({ title: "Request approved by you", amount, hash: ap.hash, kind: "approved", at: Date.now(), requestId: id, agent: meta.agent });
   }
   // If this payment fails, the request stays APPROVED on-chain and the
   // queue keeps showing it (status 1) so Approve can be retried — the
   // approval is exact-match and consumed once, so retry cannot double-pay.
-  const pay = await agentPay(session, meta.agent, amount);
+  const pay = await agentPay(session, meta.agent, amount, id);
   return { action: "approved+paid", id, amount, approveTx, payTx: pay.hash };
 }
 
