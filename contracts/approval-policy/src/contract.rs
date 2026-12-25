@@ -7,14 +7,29 @@
 //!   APPROVED queue request exists matching (smart_account, rule, to,
 //!   amount). The matching request is consumed (marked EXECUTED) by
 //!   `enforce`, so one approval authorizes exactly one payment.
-//! - The agent creates a queue request with `request_payment` (PENDING).
+//! - A queue request is created with `request_payment` (PENDING), which
+//!   requires the configured owner's authorization
+//!   (`owner.require_auth()`): nobody else can fill another pool's queue.
 //! - Only the configured owner address can `approve` or `reject` a pending
 //!   request (`owner.require_auth()`). A rejected request can never be
 //!   consumed, so the payment can never execute through this rule.
+//! - `enforce` never scans the global request queue. `approve` indexes the
+//!   request id under its exact-match key (smart_account, rule, to,
+//!   amount); `enforce` reads only that one index entry, so request spam
+//!   against other accounts/rules (or pending spam against this one)
+//!   cannot raise the cost of enforcing this pool's payments.
 //!
 //! Enforcement boundary: everything above is on-chain. The only off-chain
 //! part is how the owner learns about pending requests (dashboard/indexer
 //! reading `get_request` / events).
+//!
+//! NOT YET LIVE: the owner-auth + exact-match index above are a local
+//! hardening of the deployed contract. Activating them needs a contract
+//! redeploy (new contract ID), server provisioning pointed at the new ID,
+//! and the server's `request_payment` call signed by the pool owner
+//! instead of the fee account. Until then the live contract keeps the
+//! old unauthenticated, global-scan behavior (mitigated server-side by
+//! rate limits and a pending-request bound).
 use soroban_sdk::{
     auth::{Context, ContractContext},
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, Address,
@@ -81,6 +96,13 @@ pub enum ApprovalStorageKey {
     Config(Address, u32),
     Request(u64),
     NextId,
+    /// Exact-match index: (smart_account, context_rule_id, to, amount) ->
+    /// `Vec<u64>` of APPROVED request ids for exactly that payment, in
+    /// approval order. Written by `approve`, drained one id per payment
+    /// by `enforce`. Pending/rejected requests are never indexed, so
+    /// `enforce` cost depends only on identical approved payments for
+    /// this pool — never on the global queue size.
+    ApprovedQueue(Address, u32, Address, i128),
 }
 
 const DAY_IN_LEDGERS: u32 = 17280;
@@ -144,16 +166,29 @@ impl Policy for ApprovalPolicyContract {
             return; // under threshold: agent pays directly
         }
 
-        // Over threshold: require and consume a matching APPROVED request.
-        let next_id: u64 = e
+        // Over threshold: require and consume a matching APPROVED request
+        // via the exact-match index only — no global queue scan, so spam
+        // queued against other accounts/rules (or pending spam against
+        // this one) cannot raise this payment's enforcement cost.
+        let queue_key = ApprovalStorageKey::ApprovedQueue(
+            smart_account.clone(),
+            context_rule.id,
+            to.clone(),
+            amount,
+        );
+        let mut queue: Vec<u64> = e
             .storage()
-            .instance()
-            .get(&ApprovalStorageKey::NextId)
-            .unwrap_or(1);
-        let mut id = 1u64;
-        while id < next_id {
+            .persistent()
+            .get(&queue_key)
+            .unwrap_or_else(|| Vec::new(e));
+        let mut idx = 0u32;
+        while idx < queue.len() {
+            let id = queue.get(idx).unwrap();
             let key = ApprovalStorageKey::Request(id);
             if let Some(mut req) = e.storage().persistent().get::<_, PaymentRequest>(&key) {
+                // Defensive exact-match recheck: the index key already
+                // encodes (account, rule, to, amount), but never consume
+                // anything that is not an approved exact match.
                 if req.status == STATUS_APPROVED
                     && req.smart_account == smart_account
                     && req.context_rule_id == context_rule.id
@@ -165,10 +200,15 @@ impl Policy for ApprovalPolicyContract {
                     e.storage()
                         .persistent()
                         .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+                    queue.remove(idx);
+                    e.storage().persistent().set(&queue_key, &queue);
+                    e.storage()
+                        .persistent()
+                        .extend_ttl(&queue_key, TTL_THRESHOLD, TTL_EXTEND);
                     return;
                 }
             }
-            id += 1;
+            idx += 1;
         }
         panic_with_error!(e, ApprovalError::ApprovalRequired)
     }
@@ -213,8 +253,13 @@ impl Policy for ApprovalPolicyContract {
 #[contractimpl]
 impl ApprovalPolicyContract {
     /// Create a pending approval request for an over-threshold payment.
-    /// Anyone may create a request (it moves no funds); only the owner can
-    /// approve it, and `enforce` only consumes approved exact matches.
+    /// Only the pool owner may create a request (`owner.require_auth()`),
+    /// so an outsider cannot fill another pool's queue with spam. In the
+    /// demo the owner key is held server-side per visitor, so the server
+    /// signs this call with the owner key (the same key that already
+    /// signs `approve`/`reject`); a future non-custodial design where the
+    /// agent itself requests would instead authorize a per-rule agent
+    /// signer recorded at install time.
     pub fn request_payment(
         e: Env,
         smart_account: Address,
@@ -223,6 +268,7 @@ impl ApprovalPolicyContract {
         amount: i128,
     ) -> u64 {
         let config = get_config(&e, &smart_account, context_rule_id);
+        config.owner.require_auth();
         if amount <= config.threshold {
             panic_with_error!(&e, ApprovalError::BelowThreshold)
         }
@@ -278,6 +324,27 @@ impl ApprovalPolicyContract {
         e.storage()
             .persistent()
             .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        if status == STATUS_APPROVED {
+            // Index under the exact-match key so `enforce` finds this
+            // approval without scanning the global queue. Rejected
+            // requests are never indexed and can never be consumed.
+            let queue_key = ApprovalStorageKey::ApprovedQueue(
+                req.smart_account.clone(),
+                req.context_rule_id,
+                req.to.clone(),
+                req.amount,
+            );
+            let mut queue: Vec<u64> = e
+                .storage()
+                .persistent()
+                .get(&queue_key)
+                .unwrap_or_else(|| Vec::new(e));
+            queue.push_back(request_id);
+            e.storage().persistent().set(&queue_key, &queue);
+            e.storage()
+                .persistent()
+                .extend_ttl(&queue_key, TTL_THRESHOLD, TTL_EXTEND);
+        }
     }
 
     pub fn get_request(e: Env, request_id: u64) -> PaymentRequest {

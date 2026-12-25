@@ -4,7 +4,8 @@
   },
   "name": "agentcard-dashboard",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test": "node test.mjs && node test-api.mjs"
   },
   "type": "module",
   "version": "1.0.0"

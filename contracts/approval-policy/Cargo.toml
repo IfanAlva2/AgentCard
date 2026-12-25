@@ -14,11 +14,15 @@ doctest = false
 
 [dependencies]
 soroban-sdk = "28.0.0"
-# OpenZeppelin stellar-accounts (smart account + Policy trait). In the
-# upstream workspace this is a path dependency (packages/accounts); for a
-# standalone build point it at a checkout of
-# https://github.com/OpenZeppelin/stellar-contracts
-stellar-accounts = { git = "https://github.com/OpenZeppelin/stellar-contracts", package = "stellar-accounts" }
+# OpenZeppelin stellar-accounts (smart account + Policy trait), pinned to
+# the last upstream rev on soroban-sdk 28.0.0 (the next rev bumped the
+# workspace to soroban-sdk 30, which does not compile against the
+# soroban-sdk 28 pinned above). Unpinned, this git dependency silently
+# drifted and broke the build. Cargo.lock is committed alongside.
+# NOTE: this rev is the last sdk-28-compatible upstream rev; whether it is
+# byte-identical to the rev the live testnet contract was built from is
+# unverified (no lockfile was kept from that build).
+stellar-accounts = { git = "https://github.com/OpenZeppelin/stellar-contracts", package = "stellar-accounts", rev = "a6e004220a5fa5319ab400aa509d24229fa3ba4a" }
 
 [dev-dependencies]
 soroban-sdk = { version = "28.0.0", features = ["testutils"] }

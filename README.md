@@ -4,9 +4,12 @@
 
 AI agents increasingly need to pay for things — data, APIs, subscriptions,
 compute. Giving an agent a raw wallet key means it can spend everything.
-AgentCard gives each agent a *card* instead: a per-agent budget enforced by
-a Soroban smart account, where small payments execute automatically and
-large payments stop in a human approval queue. The rules are enforced
+AgentCard gives each agent a *card* instead: a shared money pool in a
+Soroban smart account, where each connected agent draws under its own
+cap, small payments execute automatically, and large payments stop in a
+human approval queue. AgentCard is not an agent itself and does not build
+trading or shopping agents — it is the pool and the spending rules for
+agents the user connects, whatever their skill. The rules are enforced
 on-chain, not by a server the agent could bypass.
 
 Built for **Stellar Hacks: Full Orbit** (DoraHacks). Uses two of the
@@ -26,6 +29,11 @@ USDC on testnet).
    cap — the contract rejects it.
 4. Every transaction links to stellar.expert. Caps and the approval
    threshold are customizable in Settings, written on-chain.
+5. In Settings, create an API key for an agent and let your own external
+   agent spend from the pool programmatically (see Agent API below).
+   *(Live on the demo since 23 Dec 2026, verified end to end:
+   key creation, automatic small payment, approval for a large one,
+   idempotency, cap and auth rejection.)*
 
 ## How it works
 
@@ -37,7 +45,7 @@ USDC on testnet).
                                                        │ transfer
         ┌──────────────────┐    approve / reject       ▼
         │  Human owner     │ ───────────────▶  ┌──────────────────┐
-        │  (dashboard)     │                   │  Merchant / API  │
+        │  (dashboard)     │                   │   Destination    │
         └──────────────────┘                   └──────────────────┘
 ```
 
@@ -56,11 +64,68 @@ USDC on testnet).
   and are stored encrypted at rest so a server restart keeps the
   account. A monitored USDC pool refills early from friendbot → SDEX so
   provisioning does not run dry during judging.
+- **Agent API** (`dashboard/agent-api.mjs`) — a narrow door for the
+  user's own external agent to *use* the pool. Management stays with the
+  human in the dashboard; the API can never raise a cap, change the
+  threshold, or approve its own payment. See below.
 - **Honest boundaries**: this is a testnet demo. Visitors do not connect
-  their own wallet yet, the merchant is a demo recipient, and the "pay"
-  button simulates the agent (in production the agent calls an API).
-  `request_payment` can be called by anyone — it moves no funds; the
-  gate is owner approval plus exact-match consumption.
+  their own wallet yet, and payments go to a fixed demo merchant (below).
+  Approvals have no expiry feature yet and cannot be revoked once
+  granted — approving is a deliberate, final decision for that exact
+  payment. In practice an approval is still bounded by the chain: the
+  request's contract storage lives about 30 days (TTL, extended when
+  touched), and each agent's context rule is provisioned valid for
+  about 7 days, after which that rule can no longer pay at all.
+  Approval expiry as a product feature is roadmap, not built. On the
+  live contract, `request_payment` can be called by anyone — it moves
+  no funds; the gate is owner approval plus exact-match consumption —
+  and the dashboard server mitigates queue spam with rate limits and a
+  bound on pending requests per pool. A hardened contract version in
+  this repo (owner-authorized `request_payment`, exact-match index
+  instead of a global queue scan) is unit-tested but **not deployed
+  yet**; activating it needs a redeploy and a new contract ID. The
+  server/UI audit fixes (session/job separation, logout revalidation,
+  write rate limits, pending bounds, strict validation, idempotency
+  TTL, security headers) were deployed to the live demo on 23 Dec
+  2026 and verified end to end on a fresh demo account.
+
+## Agent API
+
+The human creates one API key per agent in Settings (shown once, stored
+only as a hash, no automatic expiry in this demo, revocable by the user
+at any time; logging out revokes every key). The
+external agent then calls, with `Authorization: Bearer <key>`:
+
+| Endpoint | What it does |
+|---|---|
+| `POST /v1/payments` | Request a payment: `{amount, idempotency_key}`. At/below the approval threshold and inside the cap it pays automatically; above the threshold it enters the on-chain approval queue; over the cap it is rejected. The idempotency key is required — a retry never pays twice. |
+| `GET /v1/agent` | The agent's cap, used, remaining, and the approval threshold. |
+| `GET /v1/payments/:id` | Status of its own approval request: `pending_approval` / `approved` / `paid` / `rejected`. Another agent's request is a 404. |
+
+Per-key rate limiting applies (default 30/minute,
+`API_RATE_LIMIT_PER_MINUTE`). Every API payment lands in the same
+history as dashboard payments.
+
+**Destination:** in real use a pool payment goes wherever the agent's
+job requires — a merchant or paid service, or a protocol smart
+contract: a DEX swap or perp position, a lending or yield-vault
+deposit, staking, an NFT marketplace purchase or mint, an on-chain
+game, oracle or paid data, storage or compute (DePIN), escrow, an
+on-chain subscription, payroll streaming, or DAO operations. Those
+are examples of pool use, not integrations that exist today, and they
+would only ever be reachable through a recipient-address allowlist
+managed by the human pool owner; the agent never freely chooses where
+money goes. An allowlist alone is also not enough for all of them: a
+simple payment is a USDC transfer, but opening a perp position or
+depositing into a vault needs a contract method call with parameters,
+not just money sent to an address. The roadmap is therefore two
+stages — the human-managed allowlist first, then per-protocol
+contract-call integrations. This testnet demo fixes the recipient to
+a demo merchant for safety, and the API rejects any recipient field
+rather than silently ignoring it. The allowlist, contract-call
+integrations, registering your own agent identities beyond the three
+example agents, approval expiry, and an MCP server (an agent-native
+wrapper over this API) are roadmap, not built yet.
 
 ## Live testnet deployment
 
@@ -83,6 +148,9 @@ npm install
 FEE_SECRET=S...testnet-secret... npm start   # http://localhost:8080
 ```
 
+- Tests (no chain, no network): `npm test` — dashboard checks plus the
+  agent API suite (key lifecycle, cap/approval routing, idempotency,
+  rate limiting, regression wiring).
 - `FEE_SECRET` is a **testnet** account that funds demo treasuries; give
   it a USDC trustline and some testnet XLM (friendbot) — the server
   buys demo USDC on SDEX and refills the pool automatically. Without
@@ -95,9 +163,12 @@ FEE_SECRET=S...testnet-secret... npm start   # http://localhost:8080
 ## Contracts
 
 `contracts/approval-policy` is the custom policy contract (Rust/Soroban)
-with unit tests covering install, below-threshold rejection,
-approve → exact-match consumption (once), wrong amount/recipient,
-reject → never payable, and owner `set_threshold`.
+with 20 unit tests covering install, below-threshold rejection,
+approve → exact-match consumption (once, including two identical
+approvals), wrong amount/recipient, reject → never payable (and
+identical re-request), owner `set_threshold`, per-rule thresholds,
+owner-authorized `request_payment`, and insulation from other
+accounts' request spam via the exact-match index.
 
 ```bash
 cd contracts/approval-policy
@@ -106,8 +177,14 @@ cargo test
 
 It builds against OpenZeppelin
 [stellar-contracts](https://github.com/OpenZeppelin/stellar-contracts)
-(`stellar-accounts`); the spending-limit policy, verifier and smart
-account are upstream examples from the same repo.
+(`stellar-accounts`, pinned by rev in `Cargo.toml` with a committed
+`Cargo.lock`); the spending-limit policy, verifier and smart account
+are upstream examples from the same repo. Note: the contract source in
+this repo is ahead of the live deployment above — owner-authorized
+`request_payment` and the exact-match index are tested locally but not
+yet redeployed, so the live contract ID still runs the earlier
+unauthenticated, global-scan version (server-mitigated, see Honest
+boundaries).
 
 **Testnet reset insurance:** testnet wipes contracts periodically. After
 rebuilding the wasms, one command re-deploys everything and prints the
@@ -131,10 +208,20 @@ per-team subscription once real agents pay real services.
 ## Roadmap
 
 - **Now — testnet hackathon:** proven caps, multi-agent treasury,
-  on-chain approval queue, per-visitor demo dashboard.
-- **Next:** connect your own wallet (Freighter), an agent API so agents
-  pay programmatically instead of via demo buttons, approval
-  notifications, audit receipts/CSV export.
+  on-chain approval queue, per-visitor demo dashboard, narrow agent
+  API (fixed demo-merchant recipient).
+- **Next:** redeploy the hardened approval contract already in this
+  repo (owner-authorized requests, exact-match index), connect your
+  own wallet (Freighter), register your own
+  agent identities to the pool, a human-managed recipient-address
+  allowlist (merchants, paid services, and protocol smart contracts —
+  DEX/perp, lending and yield vaults, staking, NFT marketplace/mint,
+  on-chain games, oracle/data, DePIN storage/compute, escrow,
+  subscriptions, payroll streaming, DAO operations — included as
+  examples; agents never freely choose destinations), then
+  per-protocol contract-call integrations for destinations a plain
+  transfer cannot reach, approval expiry, an MCP server over the
+  agent API, approval notifications, audit receipts/CSV export.
 - **Later — mainnet:** a separate, deliberate decision. Real funds mean
   audits, custody design, and payments regulation; that step happens
   only with evidence of real demand, not by default.
