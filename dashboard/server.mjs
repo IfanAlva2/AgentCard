@@ -856,7 +856,7 @@ async function createRequest(session, key = "ops", amount = DEMO_REQUEST_USDC) {
   return { id, hash: r.hash, amount: amt, agent: name, routed: "approval" };
 }
 
-// Custom payment: at/below threshold pays instantly; above threshold is
+// Custom payment: at/below threshold pays automatically; above threshold is
 // routed to the on-chain approval queue instead of paying directly.
 async function customPay(session, key, amount) {
   requireAgent(session, key);

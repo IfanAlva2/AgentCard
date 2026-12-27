@@ -95,15 +95,16 @@ final state before filling the form.
   separate payout product — payout rails are already well served.
   AgentCard's edge is the agent working inside a cap, automatic
   below the threshold, human-approved above it, and auditable
-  throughout.
+  throughout. Approvals in this build have no expiry feature and
+  cannot be revoked once granted (see honest limits below).
 
   One Soroban smart account holds the shared USDC treasury. Each
   connected agent is a
   signer with its own context rule carrying two policies: a spending
   cap (OpenZeppelin stellar-accounts spending-limit policy) and a
   custom approval policy written for this project. Payments at or
-  below the approval threshold (25 USDC by default) go through
-  instantly — but they still count against, and are still bound by,
+  below the approval threshold (25 USDC by default) execute
+  automatically — but they still count against, and are still bound by,
   the agent's spending cap. Above the threshold, the contract holds
   the payment until a human approves — and the approval is
   exact-match: same account, same agent rule, same recipient, same
@@ -121,9 +122,10 @@ final state before filling the form.
   the pool rules do not care what skill an agent has. Judges can try
   the real flow end to end: pay small, request large, approve,
   overspend and watch the contract say no. Caps and the approval
-  threshold are customizable and written on-chain. Every payment is
-  a real Circle USDC testnet transaction, clickable through to
-  stellar.expert.
+  threshold are customizable and written on-chain. Every executed
+  payment is a real Circle USDC testnet transaction, clickable
+  through to stellar.expert; blocked attempts are recorded in the
+  history without a transaction, since no funds move.
 
   An external agent the user already runs can use the pool directly:
   the human creates one API key per agent in the dashboard (shown once,
@@ -268,13 +270,15 @@ final state before filling the form.
       SUCCESS; API, approval, blocked, idempotency, logout-revocation
       and healthz checks passed). The hardened contract was **not**
       activated in this deploy.
-- [ ] Push to GitHub so the public repo matches the live demo, and
-      decide separately whether to activate the hardened contract
-      redeploy (new contract ID would need updating here and in the
-      README) — both still waiting on the project owner's explicit
-      go-ahead.
+- [x] Push to GitHub so the public repo matches the live demo
+      (done 25 Dec 2026 after audit, on the project owner's word).
+      Activating the hardened contract redeploy remains a separate
+      decision (new contract ID would need updating here and in the
+      README).
 - [x] Video published 25 Dec 2026: https://youtu.be/H_PqTHYwx9c
       (v6 with live dashboard recording, numbers 80 / 30 / 10 / 50 / 25).
-- [ ] Final sweep of this pack against the live state, then submit
-      before 30 Dec 2026 03:00 WIB — only on the project owner's
-      explicit go-ahead; aim a day early.
+- [x] Final sweep of this pack against the live state (27 Dec 2026
+      morning: dashboard, repo and video links all returned 200;
+      screenshots and presentation present; caps 30 / 10 / 50
+      consistent). Remaining: submit before 30 Dec 2026 03:00 WIB —
+      only on the project owner's explicit go-ahead; aim a day early.

@@ -23,7 +23,7 @@ USDC on testnet).
    funded with 80 demo USDC, three agents with their own caps
    (Research 30, Shopping 10, Ops 50 USDC) and an approval threshold
    of 25 USDC. No wallet, no sign-up, nothing shared with other visitors.
-3. Pay a small amount as an agent — it executes instantly. Pay above the
+3. Pay a small amount as an agent — it executes automatically. Pay above the
    threshold — it lands in your approval queue as a floating card;
    approve and it pays, reject and it never happens. Try to overspend a
    cap — the contract rejects it.

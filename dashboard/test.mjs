@@ -133,6 +133,49 @@ check("f: server logout deletes session and clears cookie",
   /sessions\.delete\(s\.id\)/.test(server) && /ac_session=;[^"]*Max-Age=0/.test(server));
 
 
+// ---- h. Iris audit 27 Dec: CTA fits remaining cap, toast sync, honest strings ----
+check("h: no 'instantly' claim left in the UI", !/instantly/i.test(html));
+check("h: no 'Every item is on-chain' claim left in the UI",
+  !/Every item is on-chain/.test(html) &&
+  /Executed payments are on-chain/.test(html) &&
+  /Blocked attempts are recorded here without a transaction/.test(html));
+check("h: Ops demo CTA sized from remaining cap and treasury",
+  /opsRemaining/.test(html) && /Math\.min\(opsRemaining, s\.treasury\.total\)/.test(html) &&
+  /demoAmount/.test(html));
+check("h: Ops demo CTA disabled when nothing above threshold fits",
+  /not enough cap left for an approval demo/.test(html) &&
+  /demoAmount == null/.test(html));
+check("h: createDemo re-checks remaining cap and sends the sized amount",
+  /amount > remaining/.test(html) &&
+  /JSON\.stringify\(\{ agent: "ops", amount: amount \}\)/.test(html));
+check("h: success toasts fire after the state refresh, not before",
+  html.indexOf('refreshUntil(pkey, "Refreshing balance and activity"') <
+    html.indexOf('toast(j.agent + " paid ') &&
+  html.slice(html.indexOf("window.createDemo")).indexOf("refreshUntil") <
+    html.slice(html.indexOf("window.createDemo")).indexOf('toast("Request #"'));
+check("h: newer non-error toast replaces queued non-errors; errors preempt",
+  /toastQueue = toastQueue\.filter\(function\(t\)\{ return t\.error; \}\)/.test(html) &&
+  /toastCurrent && !toastCurrent\.error\) hideToast\(\)/.test(html));
+// Pure CTA sizing rule, mirrored from dashboardHTML: never above the
+// remaining cap/treasury, always above the threshold when offered.
+{
+  const size = (remaining, treasury, threshold) => {
+    const ceiling = Math.floor(Math.min(remaining, treasury) * 100) / 100;
+    let amt = ceiling > threshold
+      ? Math.round(Math.min(ceiling, Math.max(30, threshold + 5)) * 100) / 100 : null;
+    if (amt != null && amt <= threshold) amt = null;
+    return amt;
+  };
+  check("h: fresh pool offers the classic 30", size(50, 80, 25) === 30);
+  check("h: remaining cap 20 under threshold 25 offers nothing (Iris case)",
+    size(20, 45, 25) === null);
+  check("h: remaining cap 28 offers 28, not 30", size(28, 45, 25) === 28);
+  check("h: treasury limits the offer", size(50, 26.5, 25) === 26.5);
+  check("h: raised threshold still offers above it within cap",
+    size(50, 80, 40) === 45);
+  check("h: threshold at/above ceiling offers nothing", size(30, 80, 30) === null);
+}
+
 // ---- g. audit fixes: server/API hardening (integration + unit) ----
 // Import the real server module (it only listens when run directly) and
 // drive it over HTTP on an ephemeral port with injected fake sessions.

@@ -442,18 +442,26 @@
     toastCurrent = null;
     if (toastQueue.length) setTimeout(showNextToast, 180);
   }
-  // Toasts queue instead of overwriting each other; errors jump ahead of
-  // queued non-errors and stay up longer, so a failure is never buried.
+  // Toasts stay in sync with what is on screen: a newer non-error replaces
+  // queued non-errors instead of trailing seconds behind the state it
+  // describes, duplicates are dropped, and an error preempts a showing
+  // non-error instead of waiting for it to expire.
   window.toast = function(msg, opts){
     opts = opts || {};
     var item = { msg: String(msg), error: !!opts.error, tag: opts.tag || null,
       duration: opts.duration || (opts.error ? 8000 : 4200) };
+    if (toastCurrent && toastCurrent.msg === item.msg) return;
+    toastQueue = toastQueue.filter(function(t){ return t.msg !== item.msg; });
     if (item.error){
       var at = toastQueue.length;
       for (var i = 0; i < toastQueue.length; i++)
         if (!toastQueue[i].error){ at = i; break; }
       toastQueue.splice(at, 0, item);
-    } else toastQueue.push(item);
+      if (toastCurrent && !toastCurrent.error) hideToast();
+    } else {
+      toastQueue = toastQueue.filter(function(t){ return t.error; });
+      toastQueue.push(item);
+    }
     showNextToast();
   };
   window.dismissToastTag = function(tag){
@@ -628,7 +636,7 @@
             s.agents.map(function(a){ return '<div>' + esc(a.name) + ' cap<b>' + fmt(a.cap) + ' USDC</b></div>'; }).join("") +
             '<div>Network<b>Stellar testnet</b></div>' +
           '</div>' +
-          '<p class="cc-back-note">Small payments go through instantly. Anything over your threshold ' +
+          '<p class="cc-back-note">Small payments go through automatically. Anything over your threshold ' +
           'waits for your approval — enforced by contract, not by trust.</p></div>' +
         '</div>' +
       '</div></div>' +
@@ -835,7 +843,7 @@
         ' USDC cap — the cap is at or below your ' + state.threshold +
         ' USDC threshold, so its payments never enter the approval queue. ' +
         'Anything past the cap is blocked by the contract.'
-      : 'Up to ' + state.threshold + ' USDC pays instantly. Above ' + state.threshold +
+      : 'Up to ' + state.threshold + ' USDC pays automatically. Above ' + state.threshold +
         ' USDC it goes to your approval queue first — nothing moves until you approve. ' +
         'The ' + fmt(a.cap) + ' USDC cap still applies.';
     return '<article class="agent">' +
@@ -966,13 +974,35 @@
   function dashboardHTML(s){
     var queue;
     if (!s.pending.length){
+      // The demo CTA must never suggest an amount the Ops cap (or the
+      // treasury) cannot cover: shrink it to what is actually left, and
+      // disable it when nothing above the threshold fits any more.
+      var opsAgent = s.agents.filter(function(a){ return a.key === "ops"; })[0] ||
+        { cap: 0, used: 0, name: "Ops Agent" };
+      var opsRemaining = Math.max(opsAgent.cap - opsAgent.used, 0);
+      var ceiling = Math.floor(Math.min(opsRemaining, s.treasury.total) * 100) / 100;
+      var demoAmount = ceiling > s.threshold
+        ? Math.round(Math.min(ceiling, Math.max(30, s.threshold + 5)) * 100) / 100 : null;
+      if (demoAmount != null && demoAmount <= s.threshold) demoAmount = null;
       queue = '<div class="request" style="border-color:var(--line);background:var(--card)">' +
         '<p class="req-meta" style="margin-bottom:14px"><b>Nothing is waiting for you.</b><br>' +
-        'Ask your Ops Agent to pay 30 USDC — or type any custom amount above your ' + s.threshold +
-        ' USDC threshold on an agent card. The contract holds it for your decision.</p>' +
+        (demoAmount != null
+          ? 'Ask your ' + esc(opsAgent.name) + ' to pay ' + fmt(demoAmount) + ' USDC' +
+            (demoAmount < 30
+              ? ' — sized to the ' + fmt(opsRemaining) + ' USDC of cap it has left'
+              : '') +
+            ' — or type any custom amount above your ' + s.threshold +
+            ' USDC threshold on an agent card. The contract holds it for your decision.'
+          : esc(opsAgent.name) + ' has ' + fmt(opsRemaining) + ' USDC of cap left, which is ' +
+            'at or below your ' + s.threshold + ' USDC approval threshold, so an approval ' +
+            'demo cannot run right now. Raise its cap or lower the threshold in Settings, ' +
+            'or wait for the cap period to reset.') + '</p>' +
         '<div class="req-actions"><button class="btn btn-approve btn-sm" ' +
-        (isPending("request-demo") ? 'disabled ' : '') + 'onclick="createDemo(this)">' +
-        (isPending("request-demo") ? 'Sending request on-chain…' : '▶ Ops Agent: pay 30 USDC') +
+        (demoAmount == null || isPending("request-demo") ? 'disabled ' : '') +
+        'onclick="createDemo(this,' + (demoAmount == null ? 0 : demoAmount) + ')">' +
+        (isPending("request-demo") ? 'Sending request on-chain…'
+          : demoAmount != null ? '▶ ' + esc(opsAgent.name) + ': pay ' + fmt(demoAmount) + ' USDC'
+          : esc(opsAgent.name) + ': not enough cap left for an approval demo') +
         '</button></div></div>';
     } else {
       queue = s.pending.slice().reverse().map(function(r){
@@ -1009,7 +1039,7 @@
         '<p class="hint">Payments above your threshold stop here. One approval = one payment; approvals can\'t be reused.</p>' +
         queue + '</div>' +
       '<div class="panel"><h3>Recent activity</h3>' +
-        '<p class="hint">Every item is on-chain — click any transaction to verify it on the explorer.</p>' +
+        '<p class="hint">Executed payments are on-chain — click any transaction to verify it on the explorer. Blocked attempts are recorded here without a transaction, since no funds move.</p>' +
         (recent.length ? recent.map(groupHTML).join("") : '<div class="empty">No activity yet.</div>') +
         '<a class="btn btn-ghost btn-sm" style="margin-top:16px" href="/app/history" data-nav>See full history →</a>' +
       '</div></section>';
@@ -1432,26 +1462,30 @@
       .then(function(r){ return r.json(); }).then(function(j){
         if (j.error) throw new Error(j.error);
         if (j.routed === "approval"){
-          toast("Above your threshold — request #" + j.id + " is in your approval queue. Nothing paid yet.");
           return refreshUntil(pkey, "Refreshing your approval queue", function(s){
             return s.pending.some(function(r){ return r.id === j.id; });
-          }).then(function(){ openApproval(j.id); });
+          }).then(function(){
+            openApproval(j.id);
+            toast("Above your threshold — request #" + j.id + " is in your approval queue. Nothing paid yet.");
+          });
         }
-        toast(j.agent + " paid " + fmt(j.amount) + " USDC on testnet.");
         return refreshUntil(pkey, "Refreshing balance and activity", function(s){
           var a = s.agents.filter(function(x){ return x.key === key; })[0];
           return s.receipts.length > beforeReceipts || (a && a.used !== beforeUsed);
+        }).then(function(){
+          toast(j.agent + " paid " + fmt(j.amount) + " USDC on testnet.");
         });
       }).catch(function(e){
         var blocked = /rejected by contract|blocked|cap/i.test(e.message);
-        toast(/rejected by contract/i.test(e.message)
+        var msg = /rejected by contract/i.test(e.message)
           ? "Blocked by the contract — that payment would pass the agent's cap. No funds moved."
-          : e.message, { error: true });
+          : e.message;
         if (blocked)
           return refreshUntil(pkey, "Recording the blocked attempt in History", function(s){
             return s.receipts.length > beforeReceipts;
-          }, 2, true);
+          }, 2, true).then(function(){ toast(msg, { error: true }); });
         endPending(pkey);
+        toast(msg, { error: true });
         return refresh({ silent: true });
       });
   }
@@ -1473,10 +1507,11 @@
       .then(function(r){ return r.json(); }).then(function(j){
         if (j.error) throw new Error(j.error);
         delete capInputs[key]; delete inputDrafts["cap-" + key];
-        toast(j.agent + " cap is now " + fmt(j.cap) + " USDC — enforced on-chain.");
         return refreshUntil(pkey, "Refreshing " + agentDisplayName(key) + " cap", function(s){
           var a = s.agents.filter(function(x){ return x.key === key; })[0];
           return a && Math.abs(a.cap - cap) < 0.001;
+        }).then(function(){
+          toast(j.agent + " cap is now " + fmt(j.cap) + " USDC — enforced on-chain.");
         });
       }).catch(function(e){
         endPending(pkey); render();
@@ -1493,9 +1528,10 @@
       .then(function(r){ return r.json(); }).then(function(j){
         if (j.error) throw new Error(j.error);
         thresholdInput = null; delete inputDrafts["threshold-input"];
-        toast("Approval threshold is now " + fmt(j.threshold) + " USDC for every agent — enforced on-chain.");
         return refreshUntil("threshold", "Refreshing approval threshold", function(s){
           return Math.abs(s.threshold - threshold) < 0.001;
+        }).then(function(){
+          toast("Approval threshold is now " + fmt(j.threshold) + " USDC for every agent — enforced on-chain.");
         });
       }).catch(function(e){
         endPending("threshold"); render();
@@ -1503,14 +1539,29 @@
       });
   };
 
-  window.createDemo = function(btn){
+  window.createDemo = function(btn, amount){
+    // Re-check against the latest state so a stale CTA never sends a
+    // request the remaining cap or treasury cannot cover.
+    var ops = state && state.agents.filter(function(a){ return a.key === "ops"; })[0];
+    var remaining = ops ? Math.max(ops.cap - ops.used, 0) : 0;
+    if (!state || !(amount > state.threshold) || amount > remaining + 1e-9 ||
+        amount > state.treasury.total + 1e-9){
+      toast("That approval demo no longer fits the Ops cap left (" + fmt(remaining) +
+        " USDC) — the dashboard has been refreshed.", { error: true });
+      refresh();
+      return;
+    }
     beginPending("request-demo", "Sending Ops request on-chain");
-    fetch("/api/request", { method: "POST" }).then(function(r){ return r.json(); }).then(function(j){
+    fetch("/api/request", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ agent: "ops", amount: amount }) })
+      .then(function(r){ return r.json(); }).then(function(j){
       if (j.error) throw new Error(j.error);
-      toast("Request #" + j.id + " is held by the contract — your decision releases it.");
       return refreshUntil("request-demo", "Refreshing your approval queue", function(s){
         return s.pending.some(function(r){ return r.id === j.id; });
-      }).then(function(){ openApproval(j.id); });
+      }).then(function(){
+        openApproval(j.id);
+        toast("Request #" + j.id + " is held by the contract — your decision releases it.");
+      });
     }).catch(function(e){
       endPending("request-demo"); render();
       toast("Request failed: " + e.message, { error: true });
@@ -1534,7 +1585,7 @@
           ? 'This payment is <b>already approved but has not been paid yet</b>. ' +
             'Press <b>Approve again</b> to execute it. It can no longer be rejected.'
           : 'This is above your <b>' + state.threshold + ' USDC</b> threshold, so the contract is holding it. ' +
-            'Approve and it pays immediately; reject and it can never go through.') + '</p>' +
+            'Approve and it pays; reject and it can never go through.') + '</p>' +
       '<div class="fc-actions">' +
         '<button class="btn btn-approve" onclick="decideLive(' + r.id + ',true,this)">' +
           (unpaid ? '✓ Approve again — execute payment' : '✓ Approve') + '</button>' +
@@ -1567,11 +1618,9 @@
           res.innerHTML = '<span style="color:var(--green);font-weight:800">✓ Approved and paid ' +
             fmt(j.amount) + ' USDC</span><br><a href="' + EXPLORER + j.payTx +
             '" target="_blank" rel="noopener">View payment transaction on explorer ↗</a>';
-          toast("Approved — " + fmt(j.amount) + " USDC paid, approval consumed.");
         } else {
           res.innerHTML = '<span style="color:var(--rose);font-weight:800">✕ Rejected — payment cancelled</span><br>' +
             '<a href="' + EXPLORER + j.rejectTx + '" target="_blank" rel="noopener">View reject transaction on explorer ↗</a>';
-          toast("Rejected — that payment can never go through.");
         }
         card.querySelector(".fc-actions").style.display = "none";
         var close = document.createElement("button");
@@ -1581,6 +1630,10 @@
         card.appendChild(close);
         return refreshUntil(pkey, "Refreshing balance, queue and History", function(s){
           return !s.pending.some(function(r){ return r.id === id; });
+        }).then(function(){
+          toast(approve
+            ? "Approved — " + fmt(j.amount) + " USDC paid, approval consumed."
+            : "Rejected — that payment can never go through.");
         });
       }).catch(function(e){
         endPending(pkey);
