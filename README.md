@@ -16,7 +16,7 @@ Built for **Stellar Hacks: Full Orbit** (DoraHacks). Uses two of the
 required Stellar features: **Smart Accounts** and **Stablecoins** (Circle
 USDC on testnet).
 
-## Try it (30 seconds)
+## Try it (about a minute)
 
 1. Open the live demo and tap **Try / Get AgentCard**.
 2. You get your own demo account — your own smart account on testnet,
