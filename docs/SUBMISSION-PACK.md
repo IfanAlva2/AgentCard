@@ -11,9 +11,12 @@ hashes go in the Full Description and README. Logo and tags optional.
 Flow: Create Build, then Submit for Review with the Terms checkbox.
 **There is no Save draft** — fill it in one sitting.
 
-**Status: draft ready to paste, field-mapped below. NOT submitted.**
-Contact details are deliberately not stored in this repo; fill them
-from team records at submit time. The demo video (v6, with live dashboard recording) is published:
+**Status: submitted 28 Dec 2026, Under Review.** Build:
+https://dorahacks.io/build/57086 (submitted as @musuhshiba to Stellar
+Hacks: Full Orbit; both screenshots are in the Full Description; the
+form's 256-character limit meant a shortened Brief Description was
+used; tag is AI only, as Blockchain/Rust were not in the form preset;
+backup contact is Discord alzion_7, as the form has no email field). The demo video (v6, with live dashboard recording) is published:
 https://youtu.be/H_PqTHYwx9c. The narrow
 external-agent API described below is live on the demo and was verified
 end to end on 23 Dec 2026 (provision, create key in Settings, external
@@ -32,8 +35,8 @@ paid, over-cap rejection recorded as blocked, wrong key rejected,
 intact, logout revoking the API key and session, and `/healthz`
 returning only `{"ok":true}`. The hardened approval contract in the
 repo is still **not** live; the live contract is the earlier version,
-server-mitigated as described below. Sweep this pack against the
-final state before filling the form.
+server-mitigated as described below. This pack was swept against the
+final state before the form was filled.
 
 ## Field map (paste in this order)
 
@@ -254,7 +257,8 @@ final state before filling the form.
 - [x] Presentation built (6 slides, caps 30 / 10 / 50).
 - [x] Screenshots current (caps 30 / 10 / 50, threshold 25).
 - [x] DoraHacks form fields mapped read-only (19 Dec 2026); field
-      map above. No Build created, nothing filled or submitted.
+      map above. Build created and submitted 28 Dec 2026:
+      https://dorahacks.io/build/57086, status Under Review.
 - [x] Narrow agent API built and verified live end to end
       23 Dec 2026 (fixed demo-merchant recipient for the testnet demo,
       API keys with no automatic expiry but revocable any time; MCP,
@@ -280,5 +284,8 @@ final state before filling the form.
 - [x] Final sweep of this pack against the live state (27 Dec 2026
       morning: dashboard, repo and video links all returned 200;
       screenshots and presentation present; caps 30 / 10 / 50
-      consistent). Remaining: submit before 30 Dec 2026 03:00 WIB —
-      only on the project owner's explicit go-ahead; aim a day early.
+      consistent).
+- [x] Submitted 28 Dec 2026 on the project owner's explicit go-ahead,
+      ahead of the 30 Dec 2026 03:00 WIB deadline. Build:
+      https://dorahacks.io/build/57086, status Under Review, both
+      screenshots in the Full Description.
