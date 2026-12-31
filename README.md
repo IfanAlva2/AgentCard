@@ -2,15 +2,21 @@
 
 **Live demo (Stellar testnet): https://agentcard-production-cfc12507.up.railway.app**
 
-AI agents increasingly need to pay for things — data, APIs, subscriptions,
-compute. Giving an agent a raw wallet key means it can spend everything.
-AgentCard gives each agent a *card* instead: a shared money pool in a
-Soroban smart account, where each connected agent draws under its own
-cap, small payments execute automatically, and large payments stop in a
-human approval queue. AgentCard is not an agent itself and does not build
-trading or shopping agents — it is the pool and the spending rules for
-agents the user connects, whatever their skill. The rules are enforced
-on-chain, not by a server the agent could bypass.
+AgentCard is a shared USDC budget for a team of AI agents on Stellar,
+not an agent itself. One Soroban smart account holds the pool; each
+connected agent spends within its own contract-enforced cap, everyday
+payments settle automatically, and payments above the owner's threshold
+wait in an on-chain approval queue until a human approves that exact
+payment.
+
+Teams use it to let agents pay for data, APIs, subscriptions, and
+operational services from one budget, run recurring vendor and
+contractor payments, and distribute rewards or aid in USDC, with the
+owner approving only the large payments. The same pool also funds any
+other connected agent, from research and operations to trading, DeFi,
+or marketplace agents, each under its own cap. The buyer is anyone
+running agents, a team, a trader, or a community, who needs one pool
+with per-agent caps, an audit trail, and a human on large spend.
 
 Built for **Stellar Hacks: Full Orbit** (DoraHacks). Uses two of the
 required Stellar features: **Smart Accounts** and **Stablecoins** (Circle
@@ -139,6 +145,30 @@ wrapper over this API) are roadmap, not built yet.
 
 Full stage-by-stage proof with transaction hashes:
 [docs/TESTNET-PROOF.md](docs/TESTNET-PROOF.md).
+
+## Strongest proof, one click each
+
+Proven on Stellar testnet with real Circle USDC. Each link opens the
+transaction on stellar.expert:
+
+- [Agent A pays 20 USDC from the shared pool, inside its 30 USDC cap](https://stellar.expert/explorer/testnet/tx/379fbc55789504ec8b7d306a9e1a06604153ad0b5d8a45d57f2d47a5420f08a3)
+  — one pool, independent per-agent caps.
+- [Agent B pays 8 USDC from the same pool, inside its own 10 USDC cap](https://stellar.expert/explorer/testnet/tx/3df91433ba67e9d790e7aa0eeaa6bf2c4c2e3dd4aa37af4609ba843076c04da2)
+  — B's spending does not consume A's cap, and vice versa.
+- [A small payment settles automatically below the 25 USDC threshold](https://stellar.expert/explorer/testnet/tx/313993ada73a731f8e714ac07a2d03ca5d35793d67305d7b7bd9db09294e60ab)
+  — everyday payments need no human click.
+- [A 30 USDC payment above the threshold enters the approval queue](https://stellar.expert/explorer/testnet/tx/77d867ace83e9da9079c835653e0a48786350f71cf1ea6457cd2bab8347eef52)
+  — nothing moves while it waits.
+- [The owner approves that exact payment](https://stellar.expert/explorer/testnet/tx/0f606e9a5d46ed5959a336d3b358ffbb03db9e0ef4d96d79fce8908acf7300f1),
+  then [the agent pays 30 USDC and the approval is consumed](https://stellar.expert/explorer/testnet/tx/7f33c2966e135d6cd1d3cc99917de1045a14807d7f74cace660a0289ce71e5df)
+  — one approval, one payment, no replay.
+- [The owner rejects a 40 USDC request](https://stellar.expert/explorer/testnet/tx/0dc06d2e1ebbafe9b5bc5d872b476ab5eeb5157fd45eb1bf506d82ea2d431342)
+  — a rejected payment can never execute.
+- Over-cap payments are rejected by the contract during authorization
+  simulation (`Error(Auth, InvalidAction)`), so they are never submitted
+  and have no transaction hash; the stage-by-stage record, including the
+  spending-limit data read back on-chain, is in
+  [docs/TESTNET-PROOF.md](docs/TESTNET-PROOF.md).
 
 ## Run it yourself
 
