@@ -1,6 +1,8 @@
 # AgentCard — a corporate card for AI agents, on Stellar
 
-**Live demo (Stellar testnet): https://agentcard-production-cfc12507.up.railway.app**
+**Live demo (Stellar testnet): https://dzn1jqzaqphml.cloudfront.net**
+
+Fallback demo: https://agentcard-production-cfc12507.up.railway.app
 
 AgentCard is a shared USDC budget for a team of AI agents on Stellar,
 not an agent itself. One Soroban smart account holds the pool; each
@@ -37,9 +39,11 @@ USDC on testnet).
    threshold are customizable in Settings, written on-chain.
 5. In Settings, create an API key for an agent and let your own external
    agent spend from the pool programmatically (see Agent API below).
-   *(Live on the demo since 23 Dec 2026, verified end to end:
-   key creation, automatic small payment, approval for a large one,
-   idempotency, cap and auth rejection.)*
+6. Also in Settings: manage the recipient allowlist and per-recipient
+   limits, schedule recurring payments, and prove control of a Stellar
+   key you hold. History filters per agent and exports CSV/JSON.
+   Approval requests expire after 24 hours, and the dashboard notifies
+   you when one arrives or expires.
 
 ## How it works
 
@@ -74,26 +78,28 @@ USDC on testnet).
   user's own external agent to *use* the pool. Management stays with the
   human in the dashboard; the API can never raise a cap, change the
   threshold, or approve its own payment. See below.
-- **Honest boundaries**: this is a testnet demo. Visitors do not connect
-  their own wallet yet, and payments go to a fixed demo merchant (below).
-  Approvals have no expiry feature yet and cannot be revoked once
-  granted — approving is a deliberate, final decision for that exact
-  payment. In practice an approval is still bounded by the chain: the
-  request's contract storage lives about 30 days (TTL, extended when
-  touched), and each agent's context rule is provisioned valid for
-  about 7 days, after which that rule can no longer pay at all.
-  Approval expiry as a product feature is roadmap, not built. On the
-  live contract, `request_payment` can be called by anyone — it moves
-  no funds; the gate is owner approval plus exact-match consumption —
-  and the dashboard server mitigates queue spam with rate limits and a
-  bound on pending requests per pool. A hardened contract version in
-  this repo (owner-authorized `request_payment`, exact-match index
-  instead of a global queue scan) is unit-tested but **not deployed
-  yet**; activating it needs a redeploy and a new contract ID. The
-  server/UI audit fixes (session/job separation, logout revalidation,
-  write rate limits, pending bounds, strict validation, idempotency
-  TTL, security headers) were deployed to the live demo on 23 Dec
-  2026 and verified end to end on a fresh demo account.
+- **Owner controls** — the human manages the recipient allowlist,
+  per-recipient limits, recurring payment schedules, caps, threshold,
+  and API keys in the dashboard. Agents cannot change any of them.
+  Before paying, the dashboard and API can simulate a payment: route
+  (automatic, approval, or rejected), remaining cap, and whether the
+  recipient is allowed, without creating a transaction.
+- **MCP wrapper** (`dashboard/mcp.mjs`) — a thin stdio wrapper over the
+  same per-agent API with exactly three tools: request a payment,
+  check remaining cap, and check approval status. No management tools.
+- **Honest boundaries**: this is a testnet demo with custodial demo
+  keys held server-side, encrypted at rest; visitors do not connect
+  their own wallet for pool actions. The recipient allowlist and
+  per-recipient limits are enforced server-side in this demo, not
+  on-chain. Approval requests expire after 24 hours and then can no
+  longer be approved; an approval already granted is exact-match and
+  consumed once. New demo sessions install the hardened approval
+  contract (owner-authorized `request_payment`, exact-match index);
+  sessions provisioned earlier keep the legacy contract their wallet
+  was created with. An owner key-control challenge in Settings proves
+  control of a Stellar key the human holds; it does not prove human
+  or legal identity, and the session cookie remains the demo's bearer
+  credential.
 
 ## Agent API
 
@@ -104,7 +110,8 @@ external agent then calls, with `Authorization: Bearer <key>`:
 
 | Endpoint | What it does |
 |---|---|
-| `POST /v1/payments` | Request a payment: `{amount, idempotency_key}`. At/below the approval threshold and inside the cap it pays automatically; above the threshold it enters the on-chain approval queue; over the cap it is rejected. The idempotency key is required — a retry never pays twice. |
+| `POST /v1/payments` | Request a payment: `{amount, idempotency_key, recipient?}`. The recipient defaults to the demo merchant and must be on the human-managed allowlist. At/below the approval threshold and inside the cap it pays automatically; above the threshold it enters the on-chain approval queue; over the cap or a per-recipient limit it is rejected. The idempotency key is required — a retry never pays twice. |
+| `POST /v1/simulate` | Read-only preview: route, remaining cap, threshold, and recipient eligibility, with no transaction and no state change. |
 | `GET /v1/agent` | The agent's cap, used, remaining, and the approval threshold. |
 | `GET /v1/payments/:id` | Status of its own approval request: `pending_approval` / `approved` / `paid` / `rejected`. Another agent's request is a 404. |
 
@@ -112,32 +119,20 @@ Per-key rate limiting applies (default 30/minute,
 `API_RATE_LIMIT_PER_MINUTE`). Every API payment lands in the same
 history as dashboard payments.
 
-**Destination:** in real use a pool payment goes wherever the agent's
-job requires — a merchant or paid service, or a protocol smart
-contract: a DEX swap or perp position, a lending or yield-vault
-deposit, staking, an NFT marketplace purchase or mint, an on-chain
-game, oracle or paid data, storage or compute (DePIN), escrow, an
-on-chain subscription, payroll streaming, or DAO operations. Those
-are examples of pool use, not integrations that exist today, and they
-would only ever be reachable through a recipient-address allowlist
-managed by the human pool owner; the agent never freely chooses where
-money goes. An allowlist alone is also not enough for all of them: a
-simple payment is a USDC transfer, but opening a perp position or
-depositing into a vault needs a contract method call with parameters,
-not just money sent to an address. The roadmap is therefore two
-stages — the human-managed allowlist first, then per-protocol
-contract-call integrations. This testnet demo fixes the recipient to
-a demo merchant for safety, and the API rejects any recipient field
-rather than silently ignoring it. The allowlist, contract-call
-integrations, registering your own agent identities beyond the three
-example agents, approval expiry, and an MCP server (an agent-native
-wrapper over this API) are roadmap, not built yet.
+**Destination:** payments go to the demo merchant by default, or to a
+recipient address the human pool owner added to the allowlist in
+Settings, within any per-recipient limit the owner set. The agent
+never freely chooses where money goes, and allowlist enforcement in
+this demo is server-side, not on-chain. Recurring schedules are
+created, paused, and deleted by the human only and run through the
+same cap, allowlist, per-recipient limit, and approval rules.
 
 ## Live testnet deployment
 
 | Piece | Address |
 |---|---|
-| Approval policy (v2, owner `set_threshold`) | `CCNLC7Y6LJKECTOASCJBDWGZWTPANNUWYWG7QJV64HF7R7I3CDL3QJ2H` |
+| Approval policy (hardened, new sessions) | `CCV36HADKDJYG7W4DR3SL5WFNKQCESEN4352VLU7HHD5EBCHXTOPFJQZ` |
+| Approval policy (legacy, earlier sessions) | `CCNLC7Y6LJKECTOASCJBDWGZWTPANNUWYWG7QJV64HF7R7I3CDL3QJ2H` |
 | Spending-limit policy (OZ) | `CASYN52FT3YURHLLMGPU53TL2EE3N7GPH47334X6U5YCY6XULSRJBUI3` |
 | Ed25519 verifier (OZ) | `CCRDGPXEMUYMJF23MLDO3L64MPRD3BOMPQSYCQONTZCGZ2HVVLVMR76D` |
 | Smart-account wasm hash | `6af003a99160f325f78cc3e6a9db6d5223157da7d503e8f1feca902c39bc5525` |
@@ -209,12 +204,9 @@ It builds against OpenZeppelin
 [stellar-contracts](https://github.com/OpenZeppelin/stellar-contracts)
 (`stellar-accounts`, pinned by rev in `Cargo.toml` with a committed
 `Cargo.lock`); the spending-limit policy, verifier and smart account
-are upstream examples from the same repo. Note: the contract source in
-this repo is ahead of the live deployment above — owner-authorized
-`request_payment` and the exact-match index are tested locally but not
-yet redeployed, so the live contract ID still runs the earlier
-unauthenticated, global-scan version (server-mitigated, see Honest
-boundaries).
+are upstream examples from the same repo. The hardened contract is
+deployed on testnet and active for new demo sessions; earlier sessions
+keep the legacy contract they were provisioned with.
 
 **Testnet reset insurance:** testnet wipes contracts periodically. After
 rebuilding the wasms, one command re-deploys everything and prints the
@@ -231,30 +223,6 @@ loop for large spend — the same controls corporate cards give employees.
 Allowance-only tools stop at a hard cap; AgentCard adds the approval
 workflow and a dashboard anyone can try. Stellar fits: cheap, fast
 stablecoin payments and smart accounts with policy-based authorization.
-
-Business model (roadmap, not a claim): a small per-transaction fee and/or
-per-team subscription once real agents pay real services.
-
-## Roadmap
-
-- **Now — testnet hackathon:** proven caps, multi-agent treasury,
-  on-chain approval queue, per-visitor demo dashboard, narrow agent
-  API (fixed demo-merchant recipient).
-- **Next:** redeploy the hardened approval contract already in this
-  repo (owner-authorized requests, exact-match index), connect your
-  own wallet (Freighter), register your own
-  agent identities to the pool, a human-managed recipient-address
-  allowlist (merchants, paid services, and protocol smart contracts —
-  DEX/perp, lending and yield vaults, staking, NFT marketplace/mint,
-  on-chain games, oracle/data, DePIN storage/compute, escrow,
-  subscriptions, payroll streaming, DAO operations — included as
-  examples; agents never freely choose destinations), then
-  per-protocol contract-call integrations for destinations a plain
-  transfer cannot reach, approval expiry, an MCP server over the
-  agent API, approval notifications, audit receipts/CSV export.
-- **Later — mainnet:** a separate, deliberate decision. Real funds mean
-  audits, custody design, and payments regulation; that step happens
-  only with evidence of real demand, not by default.
 
 ## License
 
