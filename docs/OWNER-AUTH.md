@@ -1,4 +1,4 @@
-# Owner auth — honest scope (local copy, testnet demo)
+# Owner auth — honest scope (testnet demo)
 
 What exists today:
 
@@ -15,20 +15,19 @@ What exists today:
 - Agent/API keys cannot approve, raise caps, change threshold, manage
   keys, or change the allowlist.
 
-What is NOT proven / NOT live:
+Honest limits:
 
 - Human identity is not proven. Anyone holding the session cookie is
   treated as the owner in this testnet demo.
 - The hardened approval contract in `contracts/approval-policy`
   (`owner.require_auth()` on `request_payment`/`approve`/`reject`,
-  exact-match index) was deployed 31 Dec 2026 as a separate testnet
-  contract (`CCV36HADKDJYG7W4DR3SL5WFNKQCESEN4352VLU7HHD5EBCHXTOPFJQZ`)
-  and proven end-to-end from the local copy, including real non-owner
-  submissions the network rejected. See `docs/HARDENED-TESTNET-PROOF.md`.
-  The main demo still uses the previous contract; activating the
-  hardened one there is an env change plus restart and still needs the
-  owner's explicit word. `request_payment` is now signed by the pool
-  owner instead of the fee account.
+  exact-match index) was deployed 31 Dec 2026 as a new testnet contract
+  (`CCV36HADKDJYG7W4DR3SL5WFNKQCESEN4352VLU7HHD5EBCHXTOPFJQZ`), proven
+  end-to-end including real non-owner submissions the network rejected,
+  and activated on the live demo the same day: new demo sessions install
+  it, earlier sessions keep the legacy contract they were provisioned
+  with. See `docs/HARDENED-TESTNET-PROOF.md`. `request_payment` is signed
+  by the pool owner instead of the fee account.
 - Recipient allowlist enforcement is server-side in this demo, not
   on-chain.
 
@@ -37,5 +36,6 @@ a Stellar key they hold by signing a single-use challenge — no KYC, no
 personal data, secret never pasted. Key control only, not identity.
 
 Before real funds: owner key held by the human for every owner action
-(wallet/passkey signing), hardened contract activated on the live demo,
-and allowlist enforced on-chain or by the owner's own signing policy.
+(wallet/passkey signing), and allowlist enforced on-chain or by the
+owner's own signing policy. The hardened contract is already active for
+new demo sessions, as above.

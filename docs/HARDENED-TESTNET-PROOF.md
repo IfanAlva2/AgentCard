@@ -1,11 +1,13 @@
-# Hardened approval contract — separate testnet proof (local copy only)
+# Hardened approval contract — testnet proof and live status
 
 The hardened approval policy (`contracts/approval-policy`, owner
 `require_auth()` on `request_payment`/`approve`/`reject`/`set_threshold`,
-exact-match approved index) was deployed as a **new, separate Stellar
-testnet contract** and proven end-to-end from the local dashboard copy.
-The live demo (AWS/Railway) still uses the previous approval contract;
-nothing here claims the main demo runs the hardened contract.
+exact-match approved index) was deployed as a **new Stellar testnet
+contract**, proven end-to-end from a local dashboard copy, and then
+activated on the live demo on 31 Dec 2026. New demo sessions on the main
+demo (https://dzn1jqzaqphml.cloudfront.net) and the Railway fallback
+install the hardened policy; sessions provisioned earlier keep the
+legacy approval contract their wallet was created with, per session.
 
 ## Deployment (31 Dec 2026, testnet)
 
@@ -16,7 +18,7 @@ nothing here claims the main demo runs the hardened contract.
 - Contract unit tests: 20 passed (`cargo test`), including
   `request_payment_requires_owner_auth` without auth mocks.
 
-## End-to-end proof from the local copy
+## End-to-end proof (local copy, before activation)
 
 Local dashboard started with `APPROVAL_POLICY` pointed at the new
 contract and a fresh testnet fee account; `request_payment` is now
@@ -40,12 +42,19 @@ contract accepts an owner-signed call too).
   tx `1cab04fd4819dc6a700103d17f84737419cd28f49ca141c1f45a9625d16e173f`,
   treasury 80 → 50 USDC, queue empty
 
-## Activating on the main demo (not done)
+## Activation on the live demo (done, 31 Dec 2026)
 
-Set `APPROVAL_POLICY=CCV36HADKDJYG7W4DR3SL5WFNKQCESEN4352VLU7HHD5EBCHXTOPFJQZ`
-on the demo service and restart; new visitor accounts then install the
-hardened policy. Existing visitor accounts keep the policy they were
-provisioned with. This activation still needs the owner's explicit word.
+`APPROVAL_POLICY=CCV36HADKDJYG7W4DR3SL5WFNKQCESEN4352VLU7HHD5EBCHXTOPFJQZ`
+is set on both demo services. New visitor accounts install the hardened
+policy; existing visitor accounts keep the policy they were provisioned
+with. The full demo flow was re-verified after activation on both
+services: provisioning with treasury 80 USDC, a 5 USDC payment settling
+automatically (80 → 75), a 30 USDC request waiting in the approval
+queue and paying after owner approval (75 → 45), and an over-cap payment
+rejected by the contract with no funds moved. Approval requests also
+expire after 24 hours in the dashboard/API layer; expiry was verified
+with aged test requests and the live `expiresAt` shown on real queue
+entries, not by waiting a real 24 hours.
 
 ## Owner key-control proof (no KYC)
 
