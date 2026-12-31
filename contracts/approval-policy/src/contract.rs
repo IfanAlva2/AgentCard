@@ -23,13 +23,13 @@
 //! part is how the owner learns about pending requests (dashboard/indexer
 //! reading `get_request` / events).
 //!
-//! NOT YET LIVE: the owner-auth + exact-match index above are a local
-//! hardening of the deployed contract. Activating them needs a contract
-//! redeploy (new contract ID), server provisioning pointed at the new ID,
-//! and the server's `request_payment` call signed by the pool owner
-//! instead of the fee account. Until then the live contract keeps the
-//! old unauthenticated, global-scan behavior (mitigated server-side by
-//! rate limits and a pending-request bound).
+//! DEPLOYED SEPARATELY, NOT YET ON THE MAIN DEMO: this hardened version
+//! was deployed 31 Dec 2026 as a new testnet contract
+//! (CCV36HADKDJYG7W4DR3SL5WFNKQCESEN4352VLU7HHD5EBCHXTOPFJQZ) and proven
+//! end-to-end from the local dashboard copy, including non-owner
+//! submissions the network rejected (docs/HARDENED-TESTNET-PROOF.md).
+//! The main demo still uses the previous contract until its
+//! APPROVAL_POLICY env is pointed at the new ID.
 use soroban_sdk::{
     auth::{Context, ContractContext},
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, Address,

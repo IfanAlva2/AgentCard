@@ -185,12 +185,13 @@ process.env.SESSION_STORE_PATH = path.join(tmpDir, "sessions.enc.json");
 delete process.env.FEE_SECRET;
 delete process.env.SESSION_ENCRYPTION_KEY;
 const srv = await import("./server.mjs");
+const { Keypair } = await import("@stellar/stellar-sdk");
 const T = srv.__test;
 await new Promise((r) => srv.httpServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${srv.httpServer.address().port}`;
 const fakeSession = (id, extra = {}) => {
   const s = { id, ready: true, createdAt: Date.now(), wallet: "CFAKEWALLET",
-    owner: { publicKey: () => "GFAKEOWNER", secret: () => "SFAKE" },
+    owner: Keypair.random(), allowlist: [],
     threshold: 25, requestIds: [], requestMeta: {}, receipts: [],
     apiKeys: {}, idempotency: {}, agentNames: {},
     agents: {
@@ -476,7 +477,274 @@ check("g: blocked receipts recorded with agent + requestId grouping",
 check("g: healthz exposes no pool/session data",
   !/provisionLastHour/.test(server) && !/pool: poolState/.test(server));
 
+// ---- allowlist (server-side testnet enforcement, not on-chain) ----
+{
+  const merchant = /MERCHANT = process\.env\.MERCHANT \|\| "([^"]+)"/.exec(server)[1];
+  const other = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"; // valid testnet G address
+  check("allowlist: demo merchant always allowed",
+    srv.recipientAllowed({ allowlist: [] }, merchant) === true &&
+    srv.recipientAllowed({}, undefined) === true);
+  check("allowlist: other recipient denied until human adds it",
+    srv.recipientAllowed({ allowlist: [] }, other) === false &&
+    srv.recipientAllowed({ allowlist: [other] }, other) === true);
+  let code = null;
+  try { srv.assertRecipientAllowed({ allowlist: [] }, other); } catch (e) { code = e.code; }
+  check("allowlist: assert rejects non-allowlisted definitively",
+    code === "recipient_not_allowlisted");
+  code = null;
+  try { srv.assertRecipientAllowed({ allowlist: [] }, "not-an-address"); } catch (e) { code = e.code; }
+  check("allowlist: invalid address rejected", code === "invalid_recipient");
+  check("allowlist: settings route is human session route + persisted per session",
+    /allowlistAdd/.test(server) && /allowlist: allowlistOf\(s\)/.test(server));
+  check("allowlist: honest not-on-chain wording in UI + state",
+    /not on-chain/.test(html) && /allowlistEnforcement/.test(server));
+  check("allowlist: decide re-checks allowlist before approve",
+    /if \(approve\) assertRecipientAllowed/.test(server));
+}
+
+// ---- owner auth (key possession proven, human identity NOT proven) ----
+{
+  const id = "d".repeat(32);
+  const s = fakeSession(id);
+  check("owner: assertOwnerSession proves server-held key possession",
+    srv.assertOwnerSession(s) === s.owner.publicKey());
+  const broken = fakeSession("e".repeat(32),
+    { owner: { publicKey: () => "GFAKE", secret: () => "SFAKE" } });
+  let code = null;
+  try { srv.assertOwnerSession(broken); } catch (e) { code = e.code; }
+  check("owner: incomplete owner key rejected", code === "owner_session_invalid");
+  check("owner: honest scope in source (no human identity claim)",
+    /does NOT\n\/\/ prove a human identity/.test(server) &&
+    /humanIdentityProven: false/.test(server) &&
+    /hardenedContractLive: false/.test(server));
+  const add = await post("/api/settings", { cookie: id,
+    body: { allowlistAdd: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5" } });
+  check("owner: human session can add allowlist recipient",
+    add.status === 200 && add.body.allowlist.length === 1);
+  const bad = await post("/api/settings", { cookie: id,
+    body: { allowlistAdd: "nope" } });
+  check("owner: invalid allowlist address -> 400", bad.status === 400);
+}
+
+// ---- per-agent history export (human session, no secrets) ----
+{
+  const id = "f".repeat(32);
+  const s = fakeSession(id, { receipts: [
+    { title: "Research Agent paid", amount: 5, hash: "tx1", kind: "paid",
+      at: 1700000000000, agent: "research", agentName: "Research Agent", recipient: "GRECIP" },
+    { title: '=SUM(A1:A2), "quoted"', amount: 2, hash: null, kind: "blocked",
+      at: 1700000001000, agent: "shopping", agentName: "Shopping Agent" },
+  ] });
+  const rows = srv.historyRows(s, "research");
+  check("history: per-agent rows filtered + whitelisted fields",
+    rows.length === 1 && rows[0].tx_hash === "tx1" &&
+    !("secret" in rows[0]) && !("apiKeys" in rows[0]));
+  const csv = srv.historyCsv(srv.historyRows(s));
+  check("history: csv header + formula-injection guard + quoting",
+    csv.startsWith("at,agent,agent_name,kind,title,amount_usdc,recipient,request_id,tx_hash\n") &&
+    csv.includes("'=SUM(A1:A2)") && csv.includes('""quoted""'));
+  const dl = await fetch(base + "/api/history/export?agent=research&format=csv",
+    { headers: { Cookie: `ac_session=${id}` } });
+  const dlBody = await dl.text();
+  check("history: export endpoint downloads csv for session owner",
+    dl.status === 200 && /attachment; filename="agentcard-history-research\.csv"/
+      .test(dl.headers.get("content-disposition") || "") &&
+    dlBody.includes("tx1") && !dlBody.includes("Shopping"));
+  const anon = await fetch(base + "/api/history/export?format=json");
+  check("history: export requires human session", anon.status === 401);
+  const badAgent = await fetch(base + "/api/history/export?agent=nope",
+    { headers: { Cookie: `ac_session=${id}` } });
+  check("history: unknown agent -> 400", badAgent.status === 400);
+  check("history: UI per-agent filter + export buttons",
+    /setHistoryAgent/.test(html) && /Export CSV/.test(html) && /Export JSON/.test(html));
+}
+
+// ---- pre-payment simulation decision core ----
+{
+  const base = { threshold: 25, cap: 50, used: 10, balance: 80,
+    recipientValid: true, recipientAllowed: true };
+  const auto = srv.simulationDecision({ ...base, amt: 5 });
+  const appr = srv.simulationDecision({ ...base, amt: 30 });
+  const denied = srv.simulationDecision({ ...base, amt: 5, recipientAllowed: false });
+  const over = srv.simulationDecision({ ...base, amt: 45 });
+  check("simulate: automatic vs approval route by threshold",
+    auto.ok && auto.route === "automatic" && appr.ok && appr.route === "approval" &&
+    auto.remaining === 40);
+  check("simulate: non-allowlisted + over-cap rejected with reasons",
+    !denied.ok && denied.route === "rejected" && /allowlist/.test(denied.reasons[0]) &&
+    !over.ok && /cap/.test(over.reasons.join(" ")));
+  const id = "1".repeat(32);
+  fakeSession(id);
+  const bad = await post("/api/simulate", { cookie: id,
+    body: { agent: "nope", amount: 5 } });
+  check("simulate: dashboard endpoint validates agent before chain",
+    bad.status === 400 && bad.body.code === "unknown_agent");
+  check("simulate: UI button + no-transaction wording, API endpoint wired",
+    /simulateCustom/.test(html) && /No transaction created/.test(html) &&
+    /\/api\/simulate/.test(server));
+}
+
+// ---- per-recipient limits (human-managed, server-side testnet) ----
+{
+  const addr = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+  const s = { allowlist: [addr], recipientLimits: { [addr]: 10 }, receipts: [
+    { kind: "paid", amount: 4, recipient: addr, requestId: 1 },
+    { kind: "request", amount: 5, recipient: addr, requestId: 2 },
+    { kind: "request", amount: 3, recipient: addr, requestId: 3 },
+    { kind: "rejected", amount: 3, recipient: addr, requestId: 3 },
+  ] };
+  check("recipient-limit: committed counts paid + open pending, not rejected",
+    srv.recipientCommitted(s, addr) === 9 && srv.recipientSpent(s, addr) === 4);
+  let code = null;
+  try { srv.assertRecipientLimit(s, addr, 2); } catch (e) { code = e.code; }
+  check("recipient-limit: over limit rejected definitively",
+    code === "recipient_limit_exceeded");
+  check("recipient-limit: own pending request excluded on approve",
+    (() => { try { srv.assertRecipientLimit(s, addr, 5, 2); return true; }
+      catch { return false; } })());
+  const id = "2".repeat(32);
+  const sess = fakeSession(id);
+  const notListed = await post("/api/settings", { cookie: id,
+    body: { recipientLimitSet: { address: addr, limit: 10 } } });
+  check("recipient-limit: limit requires allowlisted recipient",
+    notListed.status === 403 && notListed.body.code === "recipient_not_allowlisted");
+  await post("/api/settings", { cookie: id, body: { allowlistAdd: addr } });
+  const set = await post("/api/settings", { cookie: id,
+    body: { recipientLimitSet: { address: addr, limit: 10 } } });
+  check("recipient-limit: human session sets limit, persisted in response",
+    set.status === 200 && set.body.recipientLimits[addr] === 10 &&
+    sess.recipientLimits[addr] === 10);
+  const removed = await post("/api/settings", { cookie: id,
+    body: { recipientLimitRemove: addr } });
+  check("recipient-limit: human session removes limit",
+    removed.status === 200 && !(addr in removed.body.recipientLimits));
+  check("recipient-limit: enforcement points + honest wording",
+    /assertRecipientLimit\(session, to, amt, requestId\)/.test(server) &&
+    /assertRecipientLimit\(session, meta\.recipient/.test(server) &&
+    /per-recipient limit/.test(html) && /not on-chain/.test(html));
+}
+
+// ---- scheduled recurring payments (human-managed engine) ----
+{
+  const addr = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+  const id = "3".repeat(32);
+  const sess = fakeSession(id, { allowlist: [addr], schedules: [] });
+  const t0 = 1_700_000_000_000;
+  const sc = srv.createSchedule(sess,
+    { agent: "ops", amount: 5, recipient: addr, intervalHours: 24, startInHours: 0 }, t0);
+  check("schedule: created due now, human fields stored",
+    sc.nextRunAt === t0 && sc.paused === false && sess.schedules.length === 1);
+  let code = null;
+  try {
+    srv.createSchedule(sess, { agent: "ops", amount: 5,
+      recipient: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      intervalHours: 24 }, t0);
+  } catch (e) { code = e.code; }
+  check("schedule: non-allowlisted recipient refused at creation",
+    code === "recipient_not_allowlisted" || code === "invalid_recipient");
+  // Engine with fake payment fn: paid, then approval-routed, then failed.
+  const calls = [];
+  const payOk = async (s, agent, amount, recipient) => {
+    calls.push({ agent, amount, recipient });
+    return { routed: "paid", hash: "schedtx1" };
+  };
+  const identity = (fn) => fn();
+  const map = new Map([[id, sess]]);
+  const r1 = await srv.runDueSchedules(t0, payOk, identity, map);
+  check("schedule: due run pays via injected path + advances",
+    r1.length === 1 && r1[0].status === "paid" && calls.length === 1 &&
+    sc.nextRunAt === t0 + 24 * 3600_000 && sc.runs === 1 &&
+    sc.lastResult.status === "paid");
+  const rEarly = await srv.runDueSchedules(t0 + 3600_000, payOk, identity, map);
+  check("schedule: not due again before interval", rEarly.length === 0 && calls.length === 1);
+  srv.scheduleAction(sess, sc.id, "pause");
+  const rPaused = await srv.runDueSchedules(t0 + 48 * 3600_000, payOk, identity, map);
+  check("schedule: paused schedule does not run", rPaused.length === 0 && calls.length === 1);
+  srv.scheduleAction(sess, sc.id, "resume");
+  const payApproval = async () => ({ routed: "approval", id: 9, hash: "schedtx2" });
+  const r2 = await srv.runDueSchedules(t0 + 48 * 3600_000, payApproval, identity, map);
+  check("schedule: above-threshold run records approval_requested, missed runs collapse",
+    r2.length === 1 && r2[0].status === "approval_requested" &&
+    sc.nextRunAt > t0 + 48 * 3600_000 && sc.runs === 2);
+  const payFail = async () => { const e = new Error("cap"); e.code = "cap_or_balance"; throw e; };
+  const r3 = await srv.runDueSchedules(sc.nextRunAt, payFail, identity, map);
+  check("schedule: failed run recorded, schedule survives",
+    r3[0].status === "failed" && sc.lastResult.error === "cap_or_balance");
+  // HTTP CRUD is human-session only.
+  const created = await post("/api/schedules", { cookie: id, body: {
+    action: "create", agent: "research", amount: 2, intervalHours: 168 } });
+  check("schedule: human session creates via endpoint (merchant default)",
+    created.status === 200 && created.body.schedules.length === 2);
+  const anon = await post("/api/schedules", { body: {
+    action: "create", agent: "research", amount: 2, intervalHours: 168 } });
+  check("schedule: no session -> 401", anon.status === 401);
+  const del = await post("/api/schedules", { cookie: id,
+    body: { action: "delete", id: sc.id } });
+  check("schedule: human deletes schedule",
+    del.status === 200 && !sess.schedules.some((x) => x.id === sc.id));
+  check("schedule: UI panel + same-rules wording",
+    /Scheduled payments/.test(html) && /approval queue/.test(html) &&
+    /agents cannot/.test(html));
+}
+
+// ---- owner key-control challenge (no KYC, no personal data) ----
+{
+  const id = "4".repeat(32);
+  const sess = fakeSession(id);
+  const human = Keypair.random(); // key held by the human, outside server
+  const ch = await post("/api/owner/challenge", { cookie: id, body: {} });
+  check("owner-identity: challenge issued with expiry, no secret asked",
+    ch.status === 200 && /key-control challenge/.test(ch.body.message) &&
+    ch.body.expires_at > Date.now());
+  const sig = human.sign(Buffer.from(ch.body.message, "utf8")).toString("base64");
+  const wrong = await post("/api/owner/verify", { cookie: id, body: {
+    challenge_id: ch.body.challenge_id, public_key: human.publicKey(),
+    signature: Buffer.alloc(64, 1).toString("base64") } });
+  check("owner-identity: wrong signature rejected",
+    wrong.status === 400 && wrong.body.code === "signature_invalid");
+  const ok = await post("/api/owner/verify", { cookie: id, body: {
+    challenge_id: ch.body.challenge_id, public_key: human.publicKey(),
+    signature: sig } });
+  check("owner-identity: valid signature proves key control only",
+    ok.status === 200 && ok.body.ownerIdentity.keyControlProven === true &&
+    ok.body.ownerIdentity.humanIdentityProven === false &&
+    sess.ownerIdentity.publicKey === human.publicKey());
+  const replay = await post("/api/owner/verify", { cookie: id, body: {
+    challenge_id: ch.body.challenge_id, public_key: human.publicKey(),
+    signature: sig } });
+  check("owner-identity: challenge is single-use (replay rejected)",
+    replay.status === 400 && replay.body.code === "challenge_invalid");
+  // Expired challenge via unit path with injected clock.
+  const ch2 = srv.createOwnerChallenge(sess, 1_000_000);
+  let code = null;
+  try {
+    srv.verifyOwnerChallenge(sess, ch2.challenge_id, human.publicKey(),
+      human.sign(Buffer.from(ch2.message, "utf8")).toString("base64"),
+      1_000_000 + srv.OWNER_CHALLENGE_TTL_MS + 1);
+  } catch (e) { code = e.code; }
+  check("owner-identity: expired challenge rejected", code === "challenge_expired");
+  check("owner-identity: UI honest wording, never paste secret",
+    /Never paste a secret key/.test(html) && /not legal identity/.test(html));
+}
+
+check("notif: new approval + expiry notifications, once each, no external service",
+  /Approval needed/.test(html) && /Approval expired/.test(html) &&
+  /seenExpired/.test(html) && /seenPending/.test(html));
+
 srv.httpServer.close();
+
+// ---- per-session approval policy (hardened activation safety) ----
+check("policy: legacy sessions keep legacy contract",
+  /export function policyOf\(session\)/.test(server) &&
+  /session\?\.approvalPolicy \|\| LEGACY_APPROVAL_POLICY/.test(server));
+check("policy: provisioning records env policy on session",
+  /session\.approvalPolicy = APPROVAL_POLICY/.test(server));
+check("policy: session-scoped calls use policyOf(session)",
+  (server.match(/policyOf\(session\)/g) || []).length >= 8 &&
+  !/simulate\(APPROVAL_POLICY/.test(server) &&
+  !/contract: APPROVAL_POLICY/.test(server));
+check("policy: approvalPolicy persisted in session store",
+  /approvalPolicy: s\.approvalPolicy \|\| null/.test(server));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

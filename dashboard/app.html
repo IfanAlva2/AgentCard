@@ -280,8 +280,9 @@
   <section class="hero"><div>
     <span class="eyebrow">A corporate card for AI agents</span>
     <h1>Your agents can spend.<br><span class="grad">You stay in control.</span></h1>
-    <p class="lead">Each AI agent gets its own USDC <b>cap</b> on Stellar. Small payments are
-      automatic; anything over your threshold <b>waits for your approval</b> — enforced by contract.</p>
+    <p class="lead">One shared USDC pool for your agents on Stellar. Each agent spends within
+      its own cap; small payments are automatic, anything over your threshold waits for your
+      approval — enforced by contract.</p>
     <p class="cta-note" role="status">Loading… preparing your demo account with 3 agents
       (Research, Shopping, Ops) on Stellar testnet.</p>
   </div></section>
@@ -353,8 +354,12 @@
   "use strict";
   var state = null;              // /api/state
   var seenPending = {};          // request ids already notified this page-load
+  var seenExpired = {};          // expired request ids already notified this page-load
   var firstLoad = true;
   var historyFilter = "all";
+  var historyAgent = "all";
+  var simResults = {};           // per-agent last simulation result text
+  var ownerChallengeState = null; // {challenge_id, message} awaiting signature
   var customAmounts = {};        // per-agent custom payment input, survives refresh
   var capInputs = {};            // per-agent cap input in Settings
   var thresholdInput = null;     // threshold input in Settings
@@ -364,7 +369,7 @@
   var pendingActions = {};       // key -> label for in-flight mutations awaiting fresh state
   document.addEventListener("input", function(e){
     if (e.target && e.target.id &&
-        /^(display-name|agent-|cap-|threshold-input|pay-amount-)/.test(e.target.id))
+        /^(display-name|agent-|cap-|threshold-input|pay-amount-|pay-recipient-|allowlist-add|recipient-limit-|schedule-|owner-)/.test(e.target.id))
       inputDrafts[e.target.id] = e.target.value;
   });
   function draftValue(id, fallback){
@@ -867,7 +872,14 @@
           'onkeydown="if(event.key===\'Enter\')payCustom(\'' + a.key + '\',this.nextElementSibling)">' +
         '<button class="btn btn-ghost btn-sm" ' + (paying ? 'disabled ' : '') +
           'onclick="payCustom(\'' + a.key + '\',this)">' + (paying ? 'Working…' : 'Pay custom') + '</button></div>' +
-        '<p class="pay-hint">' + hint + '</p>' : '') +
+        '<div class="pay-custom"><input id="pay-recipient-' + a.key + '" ' +
+          'placeholder="Recipient (blank = demo merchant)" aria-label="Recipient for ' + esc(a.name) + '" ' +
+          'value="' + esc(draftValue("pay-recipient-" + a.key, "")) + '">' +
+        '<button class="btn btn-ghost btn-sm" onclick="simulateCustom(\'' + a.key + '\',this)">Simulate</button></div>' +
+        (simResults[a.key]
+          ? '<p class="pay-hint" aria-live="polite">' + esc(simResults[a.key]) + '</p>' : '') +
+        '<p class="pay-hint">' + hint + ' Simulate first to see the route, remaining cap and ' +
+        'whether the recipient is allowed — simulation creates no transaction.</p>' : '') +
       '</article>';
   }
 
@@ -888,9 +900,9 @@
       '<section class="hero"><div>' +
         '<span class="eyebrow">A corporate card for AI agents</span>' +
         '<h1>Your agents can spend.<br><span class="grad">You stay in control.</span></h1>' +
-        '<p class="lead">AgentCard gives each AI agent its own cap in USDC on Stellar. ' +
-        'Small payments go through automatically. Anything over your threshold <b>stops and waits ' +
-        'for your approval</b> — enforced by the contract, not by trust.</p>' +
+        '<p class="lead">One shared USDC pool for your agents on Stellar. Each agent spends ' +
+        'within its own cap; small payments are automatic, anything over your threshold waits ' +
+        'for your approval — enforced by contract.</p>' +
         '<div class="cta-row">' +
           (live
             ? '<a class="btn btn-cta" href="/app/dashboard" data-nav>Open my dashboard →</a>'
@@ -1010,9 +1022,11 @@
         var deciding = isPending("decide-" + r.id);
         return '<div class="request"><div class="req-top"><div class="req-amt num">' + fmt(r.amount) +
           ' <small>USDC</small></div><span class="pill pill-wait">' +
-          (unpaid ? 'APPROVED · UNPAID' : 'PENDING · YOURS') + '</span></div>' +
-          '<p class="req-meta"><b>' + esc(r.agentName || opsName(s)) + '</b> → Merchant<br>' +
-          'Request #' + r.id + ' · to demo merchant ' + esc(short(s.merchant)) +
+          (r.expired ? 'EXPIRED' : unpaid ? 'APPROVED · UNPAID' : 'PENDING · YOURS') + '</span></div>' +
+          '<p class="req-meta"><b>' + esc(r.agentName || opsName(s)) + '</b> → ' +
+          ((r.recipient && r.recipient !== s.merchant) ? 'Allowlisted recipient' : 'Merchant') + '<br>' +
+          'Request #' + r.id + ' · to ' +
+          ((r.recipient && r.recipient !== s.merchant) ? 'allowlisted recipient ' + esc(short(r.recipient)) : 'demo merchant ' + esc(short(s.merchant))) +
           ' · held by the approval contract' +
           (unpaid ? '<br><b>Approved but not paid yet</b> — open Review and press Approve again to execute the payment.' : '') +
           '</p>' +
@@ -1077,13 +1091,33 @@
 
   var FILTERS = [["all","All"],["payments","Payments"],["approvals","Approvals"],["blocked","Blocked"]];
   window.setFilter = function(f){ historyFilter = f; render(); };
+  window.setHistoryAgent = function(k){ historyAgent = k; render(); };
 
   function historyHTML(s){
     var groups = groupReceipts(s.receipts);
-    var rows = groups.filter(function(g){ return groupMatches(g, historyFilter); });
+    var groupAgent = function(g){
+      var hit = g.items.filter(function(i){ return i.agent; })[0];
+      return hit ? hit.agent : null;
+    };
+    var rows = groups.filter(function(g){
+      return groupMatches(g, historyFilter) &&
+        (historyAgent === "all" || groupAgent(g) === historyAgent);
+    });
+    var agentChips = [["all", "All agents"]].concat(s.agents.map(function(a){
+      return [a.key, a.name];
+    }));
     return '<h1 class="page-title">History</h1>' +
       '<p class="page-sub">Everything your card has done — payments, approvals and blocked attempts. ' +
-      'Click any transaction to see the real proof on stellar.expert.</p>' +
+      'Click any transaction to see the real proof on stellar.expert. ' +
+      'Export downloads this history per agent as a file — no keys or secrets in it.</p>' +
+      '<div class="filters">' + agentChips.map(function(f){
+        return '<button class="chip' + (historyAgent === f[0] ? " active" : "") +
+          '" onclick="setHistoryAgent(\'' + f[0] + '\')">' + esc(f[1]) + '</button>';
+      }).join("") +
+      '<a class="btn btn-ghost btn-sm" href="/api/history/export?agent=' +
+        encodeURIComponent(historyAgent) + '&amp;format=csv">Export CSV</a>' +
+      '<a class="btn btn-ghost btn-sm" href="/api/history/export?agent=' +
+        encodeURIComponent(historyAgent) + '&amp;format=json">Export JSON</a></div>' +
       '<div class="filters">' + FILTERS.map(function(f){
         var n = groups.filter(function(g){ return groupMatches(g, f[0]); }).length;
         return '<button class="chip' + (historyFilter === f[0] ? " active" : "") +
@@ -1159,9 +1193,9 @@
         '<p class="hint">Give one of your own external agents a key to spend from this pool ' +
         'programmatically: <code>POST /v1/payments</code>, <code>GET /v1/agent</code>, ' +
         '<code>GET /v1/payments/:id</code>. The agent can only spend inside its cap — it cannot ' +
-        'raise its cap, change the threshold, or approve its own payments. On this testnet demo ' +
-        'payments go to a fixed demo merchant; in real use the destination is whatever the ' +
-        'agent\'s job requires, including a protocol smart contract for trade, perps or NFTs. ' +
+        'raise its cap, change the threshold, approve its own payments, or change the recipient ' +
+        'allowlist. Payments go to the demo merchant by default, or to a recipient on your ' +
+        'allowlist below; anything else is rejected before any transaction. ' +
         'Keys are shown once, stored hashed, and logging out revokes them.</p>' +
         (apiPending ? '<p class="hint" aria-live="polite">⏳ Updating API keys — waiting for the latest state…</p>' : '') +
         s.agents.map(function(a){
@@ -1192,6 +1226,97 @@
             '<button class="btn btn-ghost btn-sm" onclick="dismissApiKeyOnce()">I saved it — hide</button>' +
             '</div></div>'
           : '') +
+      '</div>' +
+      '<div class="panel"><h3>Recipient allowlist</h3>' +
+        '<p class="hint">Payments go to the demo merchant (' + esc(short(s.merchant)) + ') by default, ' +
+        'which is always allowed. Add a Stellar testnet account (G…) or contract (C…) here and your ' +
+        'agents may pay it instead; anything not on this list is rejected before any transaction. ' +
+        'Only you can change this list — agents and API keys cannot. Enforcement is server-side in ' +
+        'this testnet demo, not on-chain. You can also set a per-recipient limit: an extra cap on ' +
+        'the total paid or pending to one recipient, enforced server-side before any transaction.</p>' +
+        [s.merchant].concat(s.allowlist || []).map(function(addr){
+          var limit = s.recipientLimits ? s.recipientLimits[addr] : null;
+          var isMerchant = addr === s.merchant;
+          return '<div class="field"><label>' + (isMerchant ? 'Demo merchant ' : '') +
+            esc(short(addr)) + (limit != null ? ' · limit ' + fmt(limit) + ' USDC' : ' · no limit') + '</label>' +
+            '<div class="help" style="word-break:break-all;margin:0 0 8px">' + esc(addr) + '</div>' +
+            '<div class="pay-custom" style="margin-top:0"><input id="recipient-limit-' + esc(addr) + '" ' +
+              'type="number" min="0.01" max="1000" step="0.01" inputmode="decimal" ' +
+              'aria-label="Per-recipient limit for ' + esc(short(addr)) + '" ' +
+              'value="' + esc(draftValue("recipient-limit-" + addr, limit != null ? limit : "")) + '">' +
+            '<button class="btn btn-ghost btn-sm" onclick="setRecipientLimit(\'' + esc(addr) + '\',this)">Set limit</button>' +
+            (limit != null
+              ? '<button class="btn btn-reject btn-sm" onclick="removeRecipientLimit(\'' + esc(addr) + '\',this)">Remove limit</button>' : '') +
+            (isMerchant ? ''
+              : '<button class="btn btn-reject btn-sm" onclick="removeAllowlist(\'' + esc(addr) + '\',this)">Remove</button>') +
+            '</div></div>';
+        }).join("") +
+        '<div class="field"><label for="allowlist-add">Add recipient address</label>' +
+        '<input id="allowlist-add" placeholder="G… or C…" value="' + esc(draftValue("allowlist-add", "")) + '">' +
+        '<div class="help">Testnet only. Removing an address also blocks approving a pending request to it.</div></div>' +
+        '<button class="btn btn-cta btn-sm" onclick="addAllowlist(this)">Add to allowlist</button>' +
+      '</div>' +
+      '<div class="panel"><h3>Owner key control</h3>' +
+        '<p class="hint">Prove you hold your own Stellar key — no KYC, no personal data. ' +
+        'Get a one-time challenge, sign the exact message with a key you hold outside this ' +
+        'server, then paste back only your public key (G…) and the signature. ' +
+        '<b>Never paste a secret key.</b> This proves key control only, not legal identity.</p>' +
+        (s.ownerIdentity
+          ? '<p class="hint">✓ Key control proven for ' + esc(short(s.ownerIdentity.publicKey)) +
+            ' at ' + new Date(s.ownerIdentity.provenAt).toLocaleString() +
+            ' (human identity not proven).</p>'
+          : '<p class="hint">Not proven yet for this session.</p>') +
+        '<button class="btn btn-ghost btn-sm" onclick="ownerChallenge(this)">Get challenge</button>' +
+        (ownerChallengeState
+          ? '<div class="field"><label>Challenge message (sign exactly this, expires in 5 minutes)</label>' +
+            '<textarea id="owner-challenge-message" readonly rows="5">' +
+            esc(ownerChallengeState.message) + '</textarea></div>' +
+            '<div class="field"><label for="owner-public-key">Your public key (G…)</label>' +
+            '<input id="owner-public-key" placeholder="G…" value="' +
+              esc(draftValue("owner-public-key", "")) + '"></div>' +
+            '<div class="field"><label for="owner-signature">Signature (base64 or hex)</label>' +
+            '<input id="owner-signature" placeholder="signature of the challenge message" value="' +
+              esc(draftValue("owner-signature", "")) + '"></div>' +
+            '<button class="btn btn-cta btn-sm" onclick="ownerVerify(this)">Verify signature</button>'
+          : '') +
+      '</div>' +
+      '<div class="panel"><h3>Scheduled payments</h3>' +
+        '<p class="hint">Recurring payments you set up here run through the same rules as a ' +
+        'manual payment: agent cap, recipient allowlist, per-recipient limit and your approval ' +
+        'threshold all still apply — anything above the threshold waits in your approval queue. ' +
+        'Only you can create, pause or delete schedules; agents cannot. Schedules run while the ' +
+        'demo server is up; missed runs collapse into one.</p>' +
+        ((s.schedules && s.schedules.length)
+          ? s.schedules.map(function(sc){
+              return '<div class="field"><label>' + esc(agentDisplayName(sc.agent)) + ' · ' +
+                fmt(sc.amount) + ' USDC every ' + sc.intervalHours + 'h' +
+                (sc.paused ? ' · PAUSED' : '') + '</label>' +
+                '<div class="help" style="margin:0 0 8px">To ' +
+                (sc.recipient === s.merchant ? 'demo merchant' : esc(short(sc.recipient))) +
+                ' · next ' + new Date(sc.nextRunAt).toLocaleString() +
+                (sc.lastResult ? ' · last: ' + esc(sc.lastResult.status) : ' · not run yet') +
+                '</div><div style="display:flex;gap:10px;flex-wrap:wrap">' +
+                (sc.paused
+                  ? '<button class="btn btn-ghost btn-sm" onclick="scheduleAction(\'' + esc(sc.id) + '\',\'resume\',this)">Resume</button>'
+                  : '<button class="btn btn-ghost btn-sm" onclick="scheduleAction(\'' + esc(sc.id) + '\',\'pause\',this)">Pause</button>') +
+                '<button class="btn btn-reject btn-sm" onclick="scheduleAction(\'' + esc(sc.id) + '\',\'delete\',this)">Delete</button>' +
+                '</div></div>';
+            }).join("")
+          : '<p class="hint">No schedules yet.</p>') +
+        '<div class="field"><label for="schedule-agent">Agent</label>' +
+        '<select id="schedule-agent">' + s.agents.map(function(a){
+          return '<option value="' + a.key + '">' + esc(a.name) + '</option>';
+        }).join("") + '</select></div>' +
+        '<div class="field"><label for="schedule-amount">Amount (USDC)</label>' +
+        '<input id="schedule-amount" type="number" min="0.01" max="1000" step="0.01" inputmode="decimal" ' +
+          'value="' + esc(draftValue("schedule-amount", "")) + '"></div>' +
+        '<div class="field"><label for="schedule-recipient">Recipient (blank = demo merchant)</label>' +
+        '<input id="schedule-recipient" placeholder="G… or C… (must be allowlisted)" ' +
+          'value="' + esc(draftValue("schedule-recipient", "")) + '"></div>' +
+        '<div class="field"><label for="schedule-interval">Every (hours, 1–720)</label>' +
+        '<input id="schedule-interval" type="number" min="1" max="720" step="1" inputmode="numeric" ' +
+          'value="' + esc(draftValue("schedule-interval", "24")) + '"></div>' +
+        '<button class="btn btn-cta btn-sm" onclick="createSchedule(this)">Create schedule</button>' +
       '</div>' +
       '<div class="panel"><h3>Log out</h3>' +
         '<p class="hint">Ends this demo session and deletes its keys from the server. ' +
@@ -1252,6 +1377,17 @@
   function checkNotifications(s){
     if (s.mode !== "live") return;
     s.pending.forEach(function(r){
+      if (r.expired){
+        if (seenExpired[r.id]) return;
+        seenExpired[r.id] = true;
+        seenPending[r.id] = true;
+        notify("Approval expired",
+          "Request #" + r.id + " from " + (r.agentName || opsName(s)) + " for " +
+          fmt(r.amount) + " USDC expired after 24 hours and can no longer be approved. " +
+          "Reject it to clear the queue; the agent must submit a fresh request.",
+          function(){ openApproval(r.id); });
+        return;
+      }
       if (seenPending[r.id]) return;
       seenPending[r.id] = true;
       if (firstLoad) return; // don't notify for requests that predate this page-load
@@ -1451,14 +1587,41 @@
     }).catch(function(e){ provFail(e.message); });
   };
 
-  function doPay(key, amount, btn){
+  function recipientOf(key){
+    var el = document.getElementById("pay-recipient-" + key);
+    var v = el ? el.value.trim() : "";
+    return v || undefined;
+  }
+  window.simulateCustom = function(key, btn){
+    var el = document.getElementById("pay-amount-" + key);
+    var amount = parseAmount(el ? el.value : "", 0.01, 1000, "Amount");
+    if (amount == null){ if (el) el.focus(); return; }
+    btn.disabled = true; btn.textContent = "Simulating…";
+    fetch("/api/simulate", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ agent: key, amount: amount, recipient: recipientOf(key) }) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        simResults[key] = j.ok
+          ? "Simulation: " + fmt(j.amount) + " USDC would go " +
+            (j.route === "approval" ? "to your approval queue" : "automatically") +
+            ". Cap left " + fmt(j.remaining_cap) + " → " + fmt(j.remaining_cap_after) +
+            " USDC. Recipient allowed. No transaction created."
+          : "Simulation: this payment would be rejected — " + j.reasons.join("; ") +
+            ". Cap left " + fmt(j.remaining_cap) + " USDC. No transaction created.";
+        render();
+      }).catch(function(e){
+        simResults[key] = "Simulation failed: " + e.message;
+        render();
+      });
+  };
+  function doPay(key, amount, btn, recipient){
     var beforeReceipts = state && state.receipts ? state.receipts.length : 0;
     var agent = state && state.agents.filter(function(a){ return a.key === key; })[0];
     var beforeUsed = agent ? agent.used : null;
     var pkey = "pay-" + key;
     beginPending(pkey, agentDisplayName(key) + " payment of " + fmt(amount) + " USDC");
     fetch("/api/pay", { method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ agent: key, amount: amount }) })
+      body: JSON.stringify({ agent: key, amount: amount, recipient: recipient }) })
       .then(function(r){ return r.json(); }).then(function(j){
         if (j.error) throw new Error(j.error);
         if (j.routed === "approval"){
@@ -1494,7 +1657,7 @@
     var el = document.getElementById("pay-amount-" + key);
     var amount = parseAmount(el ? el.value : "", 0.01, 1000, "Amount");
     if (amount == null){ if (el) el.focus(); return; }
-    doPay(key, amount, btn);
+    doPay(key, amount, btn, recipientOf(key));
   };
   window.saveCap = function(key, btn){
     var el = document.getElementById("cap-" + key);
@@ -1573,22 +1736,30 @@
     var r = state && state.pending.filter(function(x){ return x.id === id; })[0];
     if (!r){ toast("That request is no longer pending."); refresh(); return; }
     var unpaid = isApprovedUnpaid(r);
+    var expired = !!r.expired;
     var showReject = canRejectRequest(r);
     document.getElementById("float-card").innerHTML =
       '<div class="fc-eyebrow" id="fc-eyebrow">' +
         (unpaid ? '✓ Approved — payment pending · request #' : '⏳ Approval needed · request #') + r.id + '</div>' +
       '<div class="fc-amt num">' + fmt(r.amount) + ' <small>USDC</small></div>' +
-      '<p class="fc-meta"><b>' + esc(r.agentName || opsName(state)) + '</b> wants to pay the ' +
-        '<b>demo merchant</b> (' + esc(short(state.merchant)) + ') — the testnet shop every agent ' +
-        'payment goes to in this demo. ' +
-        (unpaid
+      '<p class="fc-meta" id="fc-meta"><b>' + esc(r.agentName || opsName(state)) + '</b> wants to pay ' +
+        ((r.recipient && r.recipient !== state.merchant)
+          ? 'an <b>allowlisted recipient</b> (' + esc(short(r.recipient)) + ') you added in Settings. '
+          : 'the <b>demo merchant</b> (' + esc(short(state.merchant)) + ') — the testnet shop agent ' +
+            'payments go to by default in this demo. ') +
+        (expired
+          ? 'This approval request has <b>expired</b> after 24 hours and can no longer be approved. ' +
+            'Reject it to clear the queue; the agent must submit a fresh request.'
+          : unpaid
           ? 'This payment is <b>already approved but has not been paid yet</b>. ' +
             'Press <b>Approve again</b> to execute it. It can no longer be rejected.'
           : 'This is above your <b>' + state.threshold + ' USDC</b> threshold, so the contract is holding it. ' +
-            'Approve and it pays; reject and it can never go through.') + '</p>' +
+            'Approve and it pays; reject and it can never go through. ' +
+            'Approval requests expire after 24 hours.') + '</p>' +
       '<div class="fc-actions">' +
+        (expired ? '' :
         '<button class="btn btn-approve" onclick="decideLive(' + r.id + ',true,this)">' +
-          (unpaid ? '✓ Approve again — execute payment' : '✓ Approve') + '</button>' +
+          (unpaid ? '✓ Approve again — execute payment' : '✓ Approve') + '</button>') +
         (showReject
           ? '<button class="btn btn-reject" onclick="decideLive(' + r.id + ',false,this)">✕ Reject</button>'
           : '') +
@@ -1612,6 +1783,10 @@
         if (j.error) throw new Error(j.error);
         var eyebrow = document.getElementById("fc-eyebrow");
         if (eyebrow) eyebrow.textContent = (approve ? "✓ Approved" : "✕ Rejected") + " · request #" + id;
+        var meta = document.getElementById("fc-meta");
+        if (meta) meta.innerHTML = approve
+          ? "This payment has been <b>approved and paid</b>. The approval was consumed, so it cannot be reused."
+          : "This request has been <b>rejected</b>. That payment can never go through; a new request would need a fresh approval.";
         var res = document.getElementById("fc-result");
         res.style.display = "block";
         if (approve){
@@ -1790,6 +1965,91 @@
     render();
   };
 
+  function allowlistChange(body, doneMsg){
+    fetch("/api/settings", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(body) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        delete inputDrafts["allowlist-add"];
+        toast(doneMsg);
+        return refresh({ silent: true });
+      }).catch(function(e){ toast(e.message, { error: true }); });
+  }
+  window.addAllowlist = function(btn){
+    var el = document.getElementById("allowlist-add");
+    var addr = el ? el.value.trim() : "";
+    if (!/^[GC][A-Z2-7]{55}$/.test(addr)){
+      toast("Enter a valid Stellar testnet address (G… or C…, 56 characters).", { error: true });
+      if (el) el.focus();
+      return;
+    }
+    allowlistChange({ allowlistAdd: addr }, "Recipient added to your allowlist.");
+  };
+  window.removeAllowlist = function(addr, btn){
+    allowlistChange({ allowlistRemove: addr }, "Recipient removed from your allowlist.");
+  };
+  window.setRecipientLimit = function(addr, btn){
+    var el = document.getElementById("recipient-limit-" + addr);
+    var limit = parseAmount(el ? el.value : "", 0.01, 1000, "Recipient limit");
+    if (limit == null){ if (el) el.focus(); return; }
+    allowlistChange({ recipientLimitSet: { address: addr, limit: limit } },
+      "Per-recipient limit set. Enforcement is server-side in this testnet demo, not on-chain.");
+  };
+  window.removeRecipientLimit = function(addr, btn){
+    allowlistChange({ recipientLimitRemove: addr }, "Per-recipient limit removed.");
+  };
+  function schedulePost(body, doneMsg){
+    fetch("/api/schedules", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(body) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        toast(doneMsg);
+        return refresh({ silent: true });
+      }).catch(function(e){ toast(e.message, { error: true }); });
+  }
+  window.createSchedule = function(btn){
+    var amount = parseAmount(document.getElementById("schedule-amount").value,
+      0.01, 1000, "Amount");
+    if (amount == null) return;
+    var interval = Number(document.getElementById("schedule-interval").value);
+    if (!Number.isInteger(interval) || interval < 1 || interval > 720){
+      toast("Interval must be a whole number of hours between 1 and 720.", { error: true });
+      return;
+    }
+    var recipient = document.getElementById("schedule-recipient").value.trim();
+    schedulePost({ action: "create",
+      agent: document.getElementById("schedule-agent").value,
+      amount: amount, intervalHours: interval,
+      recipient: recipient || undefined },
+      "Schedule created. It runs under the same cap, allowlist, limit and approval rules.");
+  };
+  window.scheduleAction = function(id, action, btn){
+    schedulePost({ action: action, id: id },
+      action === "delete" ? "Schedule deleted."
+        : action === "pause" ? "Schedule paused." : "Schedule resumed.");
+  };
+  window.ownerChallenge = function(btn){
+    fetch("/api/owner/challenge", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: "{}" })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        ownerChallengeState = j;
+        render();
+      }).catch(function(e){ toast(e.message, { error: true }); });
+  };
+  window.ownerVerify = function(btn){
+    if (!ownerChallengeState) return;
+    fetch("/api/owner/verify", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ challenge_id: ownerChallengeState.challenge_id,
+        public_key: document.getElementById("owner-public-key").value.trim(),
+        signature: document.getElementById("owner-signature").value.trim() }) })
+      .then(function(r){ return r.json(); }).then(function(j){
+        if (j.error) throw new Error(j.error);
+        ownerChallengeState = null;
+        toast("Key control proven. Human identity is still not proven — no KYC was done.");
+        return refresh({ silent: true });
+      }).catch(function(e){ toast(e.message, { error: true }); });
+  };
   window.logout = function(){ openModal("logout-confirm"); };
   window.confirmLogout = function(){
     var btn = document.getElementById("logout-yes");
@@ -1800,7 +2060,7 @@
       .then(function(r){ return r.json(); })
       .then(function(s){
         if (s.mode === "live") throw new Error("session still live");
-        state = s; seenPending = {}; firstLoad = true; apiKeyOnce = null;
+        state = s; seenPending = {}; seenExpired = {}; firstLoad = true; apiKeyOnce = null;
         inputDrafts = {}; pendingActions = {}; dismissToastTag("api-key-created");
         closeModal("logout-confirm");
         toast("Logged out. Create a fresh demo account any time.");

@@ -6,10 +6,11 @@
 // threshold, approve/reject, or create/revoke keys — those stay
 // dashboard-only (session cookie), never reachable with an API key.
 //
-// Recipient: fixed demo merchant for this testnet build. In real use a
-// pool payment's destination is whatever the agent's job requires — a
-// merchant, a paid API, or a protocol smart contract (trade/perp/NFT);
-// free-form recipients are roadmap, not silently accepted here.
+// Recipient: demo merchant by default, or an address on the human-managed
+// allowlist (Settings, dashboard session only). The agent/API cannot add
+// to the allowlist; a non-allowlisted recipient is rejected server-side
+// before any transaction. Enforcement is server-side in this testnet
+// demo, not on-chain.
 //
 // Logic is dependency-injected (customPay / checkPayable / spending /
 // getRequest from server.mjs) so the whole surface is unit-testable
@@ -35,6 +36,7 @@ export const IDEMPOTENCY_MAX_PER_AGENT = 500;
 const DEFINITIVE_CODES = new Set([
   "pending_limit", "pending_reserve", "pending_check_failed",
   "cap_or_balance", "invalid_amount", "unknown_agent", "rejected_by_contract",
+  "recipient_not_allowlisted", "invalid_recipient", "recipient_limit_exceeded",
 ]);
 
 export class ApiError extends Error {
@@ -57,6 +59,7 @@ export function createAgentApi({
   customPay,
   checkPayable,
   spending,
+  simulatePayment = null,
   getRequest,
   merchant,
   agentName,
@@ -238,11 +241,11 @@ export function createAgentApi({
       throw new ApiError(400, "invalid_body", "JSON body required");
     }
     for (const field of Object.keys(body)) {
-      if (field !== "amount" && field !== "idempotency_key") {
+      if (!["amount", "idempotency_key", "recipient"].includes(field)) {
         throw new ApiError(400, "unknown_field",
-          `unknown field "${field}": recipient is fixed to the demo merchant ` +
-          "in this testnet build; free-form recipients (e.g. protocol smart " +
-          "contracts) are roadmap");
+          `unknown field "${field}": allowed fields are amount, ` +
+          "idempotency_key and recipient (demo merchant by default, or an " +
+          "address on the human-managed allowlist)");
       }
     }
     const amount = typeof body.amount === "number" ? body.amount : NaN;
@@ -254,6 +257,10 @@ export function createAgentApi({
         "amount must have at most 2 decimal places");
     }
     const amt = round2(amount);
+    const recipient = body.recipient === undefined ? merchant : body.recipient;
+    if (typeof recipient !== "string" || !recipient) {
+      throw new ApiError(400, "invalid_recipient", "recipient must be an address string");
+    }
     const idemKey = body.idempotency_key;
     if (typeof idemKey !== "string" || !IDEMPOTENCY_KEY_RE.test(idemKey)) {
       throw new ApiError(400, "invalid_idempotency_key",
@@ -272,9 +279,9 @@ export function createAgentApi({
       const storeKey = `${agentKey}:${idemKey}`;
       const prior = session.idempotency[storeKey];
       if (prior) {
-        if (prior.amount !== amt) {
+        if (prior.amount !== amt || (prior.recipient || merchant) !== recipient) {
           throw new ApiError(409, "idempotency_conflict",
-            "idempotency_key already used with a different amount");
+            "idempotency_key already used with a different amount or recipient");
         }
         if (prior.result) {
           const replay = { ...prior.result, replayed: true };
@@ -304,7 +311,7 @@ export function createAgentApi({
           "a payment with this idempotency_key may already be in flight; " +
           "check history before retrying with a new key");
       }
-      session.idempotency[storeKey] = { amount: amt, result: null, createdAt: now() };
+      session.idempotency[storeKey] = { amount: amt, recipient, result: null, createdAt: now() };
       if (!tryPersist()) {
         // Never pay without a durable in-progress record: after a crash
         // a retry could otherwise pay twice.
@@ -334,7 +341,7 @@ export function createAgentApi({
       }
       let r;
       try {
-        r = await customPay(session, agentKey, amt);
+        r = await customPay(session, agentKey, amt, recipient);
       } catch (e) {
         const msg = String(e.message || e);
         const rejected = /rejected by contract/.test(msg);
@@ -367,8 +374,8 @@ export function createAgentApi({
             agent: agentKey,
             agent_name: name,
             tx_hash: r.hash,
-            recipient: merchant,
-            recipient_kind: "demo_merchant",
+            recipient,
+            recipient_kind: recipient === merchant ? "demo_merchant" : "allowlisted",
             idempotency_key: idemKey,
             replayed: false,
           }
@@ -378,12 +385,12 @@ export function createAgentApi({
             agent: agentKey,
             agent_name: name,
             tx_hash: r.hash,
-            recipient: merchant,
-            recipient_kind: "demo_merchant",
+            recipient,
+            recipient_kind: recipient === merchant ? "demo_merchant" : "allowlisted",
             idempotency_key: idemKey,
             replayed: false,
           };
-      session.idempotency[storeKey] = { amount: amt, result, createdAt: now() };
+      session.idempotency[storeKey] = { amount: amt, recipient, result, createdAt: now() };
       pruneIdempotency(session, agentKey);
       if (!tryPersist()) {
         // The payment IS on-chain; report it truthfully with a warning
@@ -395,6 +402,34 @@ export function createAgentApi({
       }
       return result;
     });
+  }
+
+  // Read-only pre-payment simulation: no idempotency key, no transaction,
+  // no state change. Same validation as pay, minus the payment itself.
+  async function simulate(auth, body) {
+    if (!simulatePayment) {
+      throw new ApiError(501, "simulation_unavailable", "simulation is not available");
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new ApiError(400, "invalid_body", "JSON body required");
+    }
+    for (const field of Object.keys(body)) {
+      if (!["amount", "recipient"].includes(field)) {
+        throw new ApiError(400, "unknown_field",
+          `unknown field "${field}": allowed fields are amount and recipient`);
+      }
+    }
+    const amount = typeof body.amount === "number" ? body.amount : NaN;
+    if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000 ||
+        Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-9) {
+      throw new ApiError(400, "invalid_amount",
+        "amount must be between 0.01 and 1000 USDC with at most 2 decimal places");
+    }
+    const recipient = body.recipient === undefined ? merchant : body.recipient;
+    if (typeof recipient !== "string" || !recipient) {
+      throw new ApiError(400, "invalid_recipient", "recipient must be an address string");
+    }
+    return simulatePayment(auth.session, auth.agentKey, round2(amount), recipient);
   }
 
   async function agentInfo(auth) {
@@ -410,6 +445,8 @@ export function createAgentApi({
       approval_threshold: session.thresholdByAgent?.[agentKey] ?? session.threshold ?? 25,
       recipient: merchant,
       recipient_kind: "demo_merchant",
+      allowlisted_recipients: Array.isArray(session.allowlist) ? session.allowlist : [],
+      recipient_limits: session.recipientLimits || {},
     };
   }
 
@@ -428,8 +465,8 @@ export function createAgentApi({
       status: REQUEST_STATUS[Number(r.status)] || "unknown",
       amount: round2(r.amount),
       agent: agentKey,
-      recipient: merchant,
-      recipient_kind: "demo_merchant",
+      recipient: meta.recipient || merchant,
+      recipient_kind: (meta.recipient || merchant) === merchant ? "demo_merchant" : "allowlisted",
     };
   }
 
@@ -437,10 +474,11 @@ export function createAgentApi({
   async function handle(method, pathname, headers = {}, body = null, ip = "?") {
     try {
       const isPay = method === "POST" && pathname === "/v1/payments";
+      const isSimulate = method === "POST" && pathname === "/v1/simulate";
       const isAgent = method === "GET" && pathname === "/v1/agent";
       const statusMatch = method === "GET" &&
         /^\/v1\/payments\/(\d+)$/.exec(pathname);
-      if (!isPay && !isAgent && !statusMatch) {
+      if (!isPay && !isSimulate && !isAgent && !statusMatch) {
         throw new ApiError(404, "not_found", "not found");
       }
       // Per-IP limit first, before any auth work.
@@ -462,6 +500,7 @@ export function createAgentApi({
       // mutation's persist instead of writing the store on every GET.
       auth.session.apiKeys[auth.agentKey].lastUsedAt = now();
       const result = isPay ? await pay(auth, body)
+        : isSimulate ? await simulate(auth, body)
         : isAgent ? await agentInfo(auth)
         : await paymentStatus(auth, statusMatch[1]);
       return { status: isPay && !result.replayed ? 201 : 200, body: result, headers: {} };

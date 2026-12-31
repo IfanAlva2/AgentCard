@@ -12,7 +12,7 @@ import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   rpc, Horizon, TransactionBuilder, Operation, Keypair, Networks, BASE_FEE,
-  Address, Asset, nativeToScVal, xdr, hash, scValToNative,
+  Address, Asset, nativeToScVal, xdr, hash, scValToNative, StrKey,
 } from "@stellar/stellar-sdk";
 import { createAgentApi, ApiError, AGENT_KEYS } from "./agent-api.mjs";
 
@@ -24,7 +24,15 @@ const horizon = new Horizon.Server("https://horizon-testnet.stellar.org");
 const USDC_ISSUER = process.env.USDC_ISSUER || "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 const USDC_SAC = process.env.USDC_SAC || "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const SPENDING_POLICY = process.env.SPENDING_POLICY || "CASYN52FT3YURHLLMGPU53TL2EE3N7GPH47334X6U5YCY6XULSRJBUI3";
-const APPROVAL_POLICY = process.env.APPROVAL_POLICY || "CCNLC7Y6LJKECTOASCJBDWGZWTPANNUWYWG7QJV64HF7R7I3CDL3QJ2H"; // v2: owner set_threshold
+const LEGACY_APPROVAL_POLICY = "CCNLC7Y6LJKECTOASCJBDWGZWTPANNUWYWG7QJV64HF7R7I3CDL3QJ2H"; // v2: owner set_threshold
+const APPROVAL_POLICY = process.env.APPROVAL_POLICY || LEGACY_APPROVAL_POLICY;
+// Per-session approval policy: sessions provisioned before the hardened
+// contract was activated keep using the legacy contract their wallet
+// context rules point at; new sessions record the env policy at
+// provisioning. Switching the env never orphans an existing session.
+export function policyOf(session) {
+  return session?.approvalPolicy || LEGACY_APPROVAL_POLICY;
+}
 const VERIFIER = process.env.VERIFIER || "CCRDGPXEMUYMJF23MLDO3L64MPRD3BOMPQSYCQONTZCGZ2HVVLVMR76D";
 const MERCHANT = process.env.MERCHANT || "GCF6J4U5BTTQZDAI3KHG775JABJU63L73PWZBIPBXCPHWZFRX4PALI7I";
 const WALLET_WASM_HASH = process.env.WALLET_WASM_HASH || "6af003a99160f325f78cc3e6a9db6d5223157da7d503e8f1feca902c39bc5525";
@@ -32,6 +40,78 @@ const THRESHOLD_USDC = 25;
 const DEMO_REQUEST_USDC = 30;
 const FUND_USDC = 80;
 const MAX_PENDING_PER_AGENT = 3;
+// Approval expiry: a pending request older than this can no longer be
+// approved through the dashboard or API; the agent must submit a fresh
+// request. Enforced server-side before any approve transaction.
+export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
+export function approvalExpired(meta, now = Date.now()) {
+  return Boolean(meta?.createdAt) && now - meta.createdAt > APPROVAL_TTL_MS;
+}
+// Recipient allowlist (human-managed, per session): the demo merchant is
+// always allowed so the proven demo flow never breaks; any other
+// recipient must be added by the human in Settings. Enforcement is
+// server-side in this testnet demo — NOT on-chain — and is never claimed
+// as contract enforcement. Agents/API keys cannot change the list.
+export const MAX_ALLOWLIST = 20;
+export function validRecipient(addr) {
+  return typeof addr === "string" &&
+    (StrKey.isValidEd25519PublicKey(addr) || StrKey.isValidContract(addr));
+}
+export function allowlistOf(session) {
+  return Array.isArray(session?.allowlist) ? session.allowlist : [];
+}
+export function recipientAllowed(session, recipient) {
+  const r = recipient || MERCHANT;
+  return r === MERCHANT || allowlistOf(session).includes(r);
+}
+export function assertRecipientAllowed(session, recipient) {
+  const r = recipient || MERCHANT;
+  if (!validRecipient(r)) {
+    const e = new ApiError(400, "invalid_recipient",
+      "recipient must be a valid Stellar testnet account (G…) or contract (C…) address");
+    e.definitive = true; throw e;
+  }
+  if (!recipientAllowed(session, r)) {
+    const e = new ApiError(403, "recipient_not_allowlisted",
+      "recipient is not on your allowlist — add it in Settings first; nothing was sent");
+    e.definitive = true; throw e;
+  }
+  return r;
+}
+// Per-agent history export (human session only): receipts already carry
+// no secrets; export whitelists fields explicitly so a future receipt
+// field can never leak keys/tokens into a downloaded file.
+export function historyRows(session, agentKey = null) {
+  if (agentKey !== null && !AGENT_KEYS.includes(agentKey)) {
+    throw new ApiError(400, "unknown_agent", "unknown agent");
+  }
+  return (session.receipts || [])
+    .filter((r) => agentKey === null || r.agent === agentKey)
+    .map((r) => ({
+      at: r.at ? new Date(r.at).toISOString() : null,
+      agent: r.agent || null,
+      agent_name: r.agentName || null,
+      kind: r.kind || null,
+      title: r.title || null,
+      amount_usdc: typeof r.amount === "number" ? r.amount : null,
+      recipient: r.recipient || null,
+      request_id: r.requestId ?? null,
+      tx_hash: r.hash || null,
+    }));
+}
+export function historyCsv(rows) {
+  const cols = ["at", "agent", "agent_name", "kind", "title",
+    "amount_usdc", "recipient", "request_id", "tx_hash"];
+  const esc = (v) => {
+    if (v === null || v === undefined) return "";
+    let s = String(v);
+    // Spreadsheet formula injection guard for text fields.
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  return [cols.join(","), ...rows.map((r) => cols.map((c) => esc(r[c])).join(","))]
+    .join("\n") + "\n";
+}
 const DASHBOARD_WRITES_PER_MINUTE = 30;
 const usdcAsset = new Asset("USDC", USDC_ISSUER);
 
@@ -313,7 +393,9 @@ function serializeSession(s) {
     receipts: s.receipts, ownerSecret: s.owner.secret(),
     // API key hashes only (never the keys) + idempotency records, inside
     // the same encrypted session store; logout deletes the whole session.
-    apiKeys: s.apiKeys || {}, idempotency: s.idempotency || {},
+    apiKeys: s.apiKeys || {}, idempotency: s.idempotency || {}, allowlist: allowlistOf(s),
+    recipientLimits: s.recipientLimits || {}, schedules: s.schedules || [],
+    ownerIdentity: s.ownerIdentity || null, approvalPolicy: s.approvalPolicy || null,
     agents: Object.fromEntries(Object.entries(s.agents).map(([k, a]) =>
       [k, { name: a.name, rule: a.rule, cap: a.cap, secret: a.kp.secret() }])) };
 }
@@ -354,6 +436,17 @@ function loadSessions() {
       delete session.ownerSecret;
       session.apiKeys = session.apiKeys || {};
       session.idempotency = session.idempotency || {};
+      session.allowlist = Array.isArray(session.allowlist) ? session.allowlist.filter(validRecipient) : [];
+      session.recipientLimits = (session.recipientLimits && typeof session.recipientLimits === "object" && !Array.isArray(session.recipientLimits))
+        ? Object.fromEntries(Object.entries(session.recipientLimits)
+            .filter(([addr, v]) => validRecipient(addr) && typeof v === "number" && v > 0))
+        : {};
+      session.schedules = Array.isArray(session.schedules)
+        ? session.schedules.filter((x) => x && typeof x.id === "string" &&
+            AGENT_KEYS.includes(x.agent) && typeof x.amount === "number" &&
+            validRecipient(x.recipient) && Number.isInteger(x.intervalHours) &&
+            typeof x.nextRunAt === "number")
+        : [];
       if (!session.thresholdByAgent) delete session.thresholdByAgent;
       sessions.set(session.id, session); restored++;
     }
@@ -450,6 +543,94 @@ function enqueue(fn) {
 // still registered (and ready) immediately before each on-chain submit.
 // Work still queued/pre-submit is cancelled; a transaction already sent
 // on-chain cannot be cancelled and will complete — receipts record it.
+// Owner-session proof (local strengthening, honest scope): before any
+// owner-managed action, verify this session is live AND the server still
+// holds a working owner keypair for it by signing+verifying a fresh
+// challenge locally. This proves key possession server-side; it does NOT
+// prove a human identity — the dashboard session cookie is the bearer
+// credential in this testnet demo, and the owner key is server-held.
+// The hardened approval contract (owner.require_auth on request/approve/
+// reject) is local-only until redeployed; see docs/OWNER-AUTH.md.
+export function assertOwnerSession(session) {
+  assertSessionLive(session);
+  const owner = session.owner;
+  if (!owner || typeof owner.sign !== "function" ||
+      typeof owner.verify !== "function" || !session.wallet) {
+    throw new ApiError(401, "owner_session_invalid",
+      "owner session is incomplete — create a fresh demo account");
+  }
+  const challenge = crypto.randomBytes(32);
+  let ok = false;
+  try { ok = owner.verify(challenge, owner.sign(challenge)); } catch { ok = false; }
+  if (!ok) {
+    throw new ApiError(401, "owner_session_invalid",
+      "owner key check failed — create a fresh demo account");
+  }
+  return owner.publicKey();
+}
+
+// Owner key-control proof (no KYC, no personal data): the human signs a
+// short-lived, single-use challenge with a Stellar keypair THEY hold
+// (outside this server) and pastes back only the public key + signature —
+// never a secret. Verifying it proves control of that key at that moment.
+// It does NOT prove legal/human identity; anyone holding the key passes.
+// Challenges live in memory only and expire in 5 minutes.
+export const OWNER_CHALLENGE_TTL_MS = 5 * 60_000;
+export function createOwnerChallenge(session, now = Date.now()) {
+  const id = crypto.randomBytes(16).toString("hex");
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const sessionTag = crypto.createHash("sha256").update(session.id).digest("hex").slice(0, 16);
+  const expiresAt = now + OWNER_CHALLENGE_TTL_MS;
+  const message = [
+    "AgentCard owner key-control challenge (Stellar testnet demo)",
+    `session:${sessionTag}`,
+    `nonce:${nonce}`,
+    `expires:${new Date(expiresAt).toISOString()}`,
+    "Signing this proves control of your key only — no identity, no funds move.",
+  ].join("\n");
+  session._ownerChallenges = session._ownerChallenges || new Map();
+  // Bound memory: drop expired challenges on each new one.
+  for (const [k, v] of session._ownerChallenges) {
+    if (v.expiresAt < now) session._ownerChallenges.delete(k);
+  }
+  session._ownerChallenges.set(id, { message, expiresAt, used: false });
+  return { challenge_id: id, message, expires_at: expiresAt };
+}
+export function verifyOwnerChallenge(session, challengeId, publicKey, signature, now = Date.now()) {
+  const rec = session._ownerChallenges?.get(challengeId);
+  if (!rec || rec.used) {
+    throw new ApiError(400, "challenge_invalid", "challenge unknown or already used — request a new one");
+  }
+  if (rec.expiresAt < now) {
+    session._ownerChallenges.delete(challengeId);
+    throw new ApiError(400, "challenge_expired", "challenge expired — request a new one");
+  }
+  if (!validRecipient(publicKey) || !String(publicKey).startsWith("G")) {
+    throw new ApiError(400, "invalid_public_key", "public_key must be a Stellar account address (G…)");
+  }
+  let sig;
+  try {
+    sig = Buffer.from(String(signature || ""), "base64");
+    if (sig.length !== 64) sig = Buffer.from(String(signature || ""), "hex");
+  } catch { sig = Buffer.alloc(0); }
+  let ok = false;
+  try {
+    ok = sig.length === 64 &&
+      Keypair.fromPublicKey(publicKey).verify(Buffer.from(rec.message, "utf8"), sig);
+  } catch { ok = false; }
+  if (!ok) {
+    throw new ApiError(400, "signature_invalid",
+      "signature does not verify for that public key and challenge message");
+  }
+  rec.used = true;
+  session._ownerChallenges.delete(challengeId);
+  session.ownerIdentity = {
+    publicKey, provenAt: now, method: "stellar-key-signature",
+    keyControlProven: true, humanIdentityProven: false,
+  };
+  return session.ownerIdentity;
+}
+
 function assertSessionLive(session) {
   if (sessions.get(session.id) !== session || !session.ready) {
     throw new ApiError(401, "session_gone",
@@ -516,6 +697,7 @@ async function provision(session, step) {
     ],
   }), fee);
   session.wallet = Address.fromScAddress(create.res.returnValue.address()).toString();
+  session.approvalPolicy = APPROVAL_POLICY;
   session.deployTx = create.hash;
   session._orphan = { wallet: session.wallet, owner: session.owner.publicKey(), fundedUsdc: 0 };
 
@@ -625,7 +807,7 @@ async function sessionState(session) {
   const ops = pick(opsR, lastAgent("ops"), "Ops Agent spending");
 
   const reqResults = await Promise.allSettled(session.requestIds.map((id) =>
-    simulate(APPROVAL_POLICY, "get_request", [nativeToScVal(BigInt(id), { type: "u64" })])));
+    simulate(policyOf(session), "get_request", [nativeToScVal(BigInt(id), { type: "u64" })])));
   const requests = session.requestIds.map((id, i) => {
     const meta = (session.requestMeta || {})[id] || { agent: "ops" };
     const name = agentName(session, meta.agent,
@@ -633,8 +815,11 @@ async function sessionState(session) {
     const r = reqResults[i];
     if (r.status === "fulfilled") {
       const status = Number(r.value.status);
+      const expired = (status === 0 || status === 1) && approvalExpired(meta);
       return { id, amount: toUsdc(r.value.amount), status, agent: meta.agent,
-        agentName: name, canApprove: status === 0 || status === 1, canReject: status === 0 };
+        agentName: name, expired, recipient: meta.recipient || MERCHANT,
+        expiresAt: meta.createdAt ? meta.createdAt + APPROVAL_TTL_MS : null,
+        canApprove: (status === 0 || status === 1) && !expired, canReject: status === 0 };
     }
     warnings.push(`request #${id} status unavailable — showing last known value`);
     const cached = last?.requests?.find((x) => x.id === id);
@@ -645,7 +830,7 @@ async function sessionState(session) {
 
   let threshold = session.threshold ?? THRESHOLD_USDC;
   try {
-    const cfg = await simulate(APPROVAL_POLICY, "get_config",
+    const cfg = await simulate(policyOf(session), "get_config",
       [new Address(session.wallet).toScVal(), nativeToScVal(1, { type: "u32" })]);
     // Only sync the uniform value when no per-agent divergence is known.
     if (!session.thresholdByAgent) {
@@ -680,6 +865,10 @@ async function sessionState(session) {
     // rejected, only executed.
     requests, pending: requests.filter((r) => r.status === 0 || r.status === 1),
     apiKeys: agentApi.apiKeyMetadata(session),
+    ownerAuth: { mode: "server-held testnet owner key + session cookie", humanIdentityProven: false, hardenedContractLive: false },
+    ownerIdentity: session.ownerIdentity || null,
+    allowlist: allowlistOf(session), recipientLimits: session.recipientLimits || {},
+    schedules: session.schedules || [], allowlistEnforcement: "server-side testnet demo (not on-chain)",
     receipts: session.receipts.slice().reverse(),
     warnings,
     fetchedAt: new Date().toISOString(),
@@ -699,6 +888,7 @@ const EXAMPLE_STATE = {
   ],
   requests: [], pending: [], receipts: [], warnings: [],
   apiKeys: { research: { exists: false }, shopping: { exists: false }, ops: { exists: false } },
+  allowlist: [], recipientLimits: {}, schedules: [], allowlistEnforcement: "server-side testnet demo (not on-chain)",
 };
 
 // ---------- actions ----------
@@ -731,18 +921,28 @@ function recordBlocked(session, key, amt, extra = {}) {
     agent: key, agentName: name, ...extra });
 }
 
-async function agentPay(session, key, amount, requestId = null) {
+async function agentPay(session, key, amount, requestId = null, recipient = MERCHANT) {
   const a = requireAgent(session, key);
   const amt = parseAmount(amount);
   const name = agentName(session, key, a.name);
+  const to = assertRecipientAllowed(session, recipient);
+  assertRecipientLimit(session, to, amt, requestId);
   assertSessionLive(session);
   let r;
   try {
     r = await walletInvoke(session.wallet, USDC_SAC, "transfer", [
-      new Address(session.wallet).toScVal(), new Address(MERCHANT).toScVal(),
+      new Address(session.wallet).toScVal(), new Address(to).toScVal(),
       nativeToScVal(stroops(amt), { type: "i128" }),
     ], a.rule, a.kp);
   } catch (e) {
+    if (/Error\(Contract, #13\)/.test(e.message)) {
+      // SAC transfer to an account without a USDC trustline.
+      recordBlocked(session, key, amt, requestId ? { requestId } : {});
+      const err = new ApiError(422, "recipient_cannot_receive",
+        "recipient cannot receive USDC yet (no USDC trustline on that account) — nothing was sent");
+      err.definitive = true;
+      throw err;
+    }
     if (/rejected by contract/.test(e.message)) {
       recordBlocked(session, key, amt, requestId ? { requestId } : {});
       const err = new ApiError(422, "rejected_by_contract", e.message);
@@ -751,8 +951,8 @@ async function agentPay(session, key, amount, requestId = null) {
     }
     throw e;
   }
-  session.receipts.push({ title: `${name} paid`, amount: amt, hash: r.hash, kind: "paid", at: Date.now(), agent: key, agentName: name, ...(requestId ? { requestId } : {}) });
-  return { hash: r.hash, amount: amt, agent: name };
+  session.receipts.push({ title: `${name} paid`, amount: amt, hash: r.hash, kind: "paid", at: Date.now(), agent: key, agentName: name, recipient: to, ...(requestId ? { requestId } : {}) });
+  return { hash: r.hash, amount: amt, agent: name, recipient: to };
 }
 
 async function checkPayable(session, key, amt) {
@@ -797,7 +997,7 @@ async function pendingForAgent(session, key) {
   const ids = session.requestIds.filter((id) =>
     ((session.requestMeta || {})[id]?.agent || "ops") === key);
   const results = await Promise.allSettled(ids.map((id) =>
-    simulate(APPROVAL_POLICY, "get_request", [nativeToScVal(BigInt(id), { type: "u64" })])));
+    simulate(policyOf(session), "get_request", [nativeToScVal(BigInt(id), { type: "u64" })])));
   const pending = [];
   for (let i = 0; i < ids.length; i++) {
     if (results[i].status !== "fulfilled") {
@@ -816,9 +1016,11 @@ async function pendingForAgent(session, key) {
   return pending;
 }
 
-async function createRequest(session, key = "ops", amount = DEMO_REQUEST_USDC) {
+async function createRequest(session, key = "ops", amount = DEMO_REQUEST_USDC, recipient = MERCHANT) {
   const a = requireAgent(session, key);
   const amt = parseAmount(amount);
+  const to = assertRecipientAllowed(session, recipient);
+  assertRecipientLimit(session, to, amt);
   const threshold = thresholdFor(session, key);
   if (amt <= threshold) {
     const e = new ApiError(422, "below_threshold",
@@ -840,44 +1042,266 @@ async function createRequest(session, key = "ops", amount = DEMO_REQUEST_USDC) {
   const denial = pendingDecision(pending, amt, payable.remaining);
   if (denial) { denial.definitive = true; throw denial; }
   assertSessionLive(session);
+  // Signed by the pool owner (not the fee account): the hardened approval
+  // contract requires owner.require_auth() on request_payment, and the
+  // older live contract accepts an owner-signed call just the same.
   const r = await submit(Operation.invokeContractFunction({
-    contract: APPROVAL_POLICY, function: "request_payment",
+    contract: policyOf(session), function: "request_payment",
     args: [new Address(session.wallet).toScVal(), nativeToScVal(a.rule, { type: "u32" }),
-      new Address(MERCHANT).toScVal(),
+      new Address(to).toScVal(),
       nativeToScVal(stroops(amt), { type: "i128" })],
-  }), fee);
+  }), session.owner);
   const id = Number(r.retval);
   session.requestIds.push(id);
   session.requestMeta = session.requestMeta || {};
-  session.requestMeta[id] = { agent: key, amount: amt };
+  session.requestMeta[id] = { agent: key, amount: amt, createdAt: Date.now(), recipient: to };
   const name = agentName(session, key, a.name);
   session.receipts.push({ title: `${name} requested approval (#${id})`,
-    amount: amt, hash: r.hash, kind: "request", at: Date.now(), requestId: id, agent: key, agentName: name });
-  return { id, hash: r.hash, amount: amt, agent: name, routed: "approval" };
+    amount: amt, hash: r.hash, kind: "request", at: Date.now(), requestId: id, agent: key, agentName: name, recipient: to });
+  return { id, hash: r.hash, amount: amt, agent: name, routed: "approval", recipient: to };
+}
+
+// Per-recipient limits (human-managed, per session): an extra cap per
+// allowlisted address so one recipient cannot drain the pool. Counted
+// server-side from paid receipts + still-open approval requests to that
+// recipient. Enforcement is server-side in this testnet demo — NOT
+// on-chain — and agents/API keys cannot change limits.
+export function recipientLimitOf(session, recipient) {
+  const v = session?.recipientLimits?.[recipient];
+  return typeof v === "number" ? v : null;
+}
+export function recipientSpent(session, recipient) {
+  return (session.receipts || [])
+    .filter((r) => r.kind === "paid" && (r.recipient || MERCHANT) === recipient)
+    .reduce((sum, r) => sum + (r.amount || 0), 0);
+}
+export function recipientCommitted(session, recipient, excludeRequestId = null) {
+  const receipts = session.receipts || [];
+  const closed = new Set(receipts
+    .filter((r) => (r.kind === "paid" || r.kind === "rejected") && r.requestId != null)
+    .map((r) => r.requestId));
+  const pending = receipts
+    .filter((r) => r.kind === "request" && r.requestId != null &&
+      r.requestId !== excludeRequestId && !closed.has(r.requestId) &&
+      (r.recipient || MERCHANT) === recipient)
+    .reduce((sum, r) => sum + (r.amount || 0), 0);
+  return recipientSpent(session, recipient) + pending;
+}
+function recipientLimitReasons(session, recipient, amt, excludeRequestId = null) {
+  const limit = recipientLimitOf(session, recipient);
+  if (limit === null) return [];
+  const committed = recipientCommitted(session, recipient, excludeRequestId);
+  return committed + amt > limit + 1e-9
+    ? [`amount exceeds per-recipient limit (${committed.toFixed(2)} of ${limit.toFixed(2)} USDC already paid or pending to this recipient)`]
+    : [];
+}
+export function assertRecipientLimit(session, recipient, amt, excludeRequestId = null) {
+  const reasons = recipientLimitReasons(session, recipient, amt, excludeRequestId);
+  if (reasons.length) {
+    const e = new ApiError(403, "recipient_limit_exceeded",
+      reasons[0] + " — nothing was sent");
+    e.definitive = true; throw e;
+  }
+}
+
+// Pre-payment simulation (read-only): same checks a real payment would
+// face — recipient allowlist, agent cap, treasury, approval threshold,
+// pending reserve — without creating a transaction, receipt, or any
+// state change. Pure decision core is unit-testable without the chain.
+export function simulationDecision({ amt, threshold, cap, used, balance,
+  recipientValid, recipientAllowed, pendingDenial = null, extraReasons = [] }) {
+  const remaining = Math.max(cap - used, 0);
+  const reasons = [...extraReasons];
+  if (!recipientValid) reasons.push("recipient is not a valid Stellar testnet address");
+  else if (!recipientAllowed) {
+    reasons.push("recipient is not on the human-managed allowlist");
+  }
+  if (amt > remaining + 1e-9) {
+    reasons.push(`amount exceeds remaining agent cap (${remaining.toFixed(2)} USDC left)`);
+  }
+  if (amt > balance + 1e-9) reasons.push("amount exceeds treasury balance");
+  if (pendingDenial) reasons.push(pendingDenial);
+  const ok = reasons.length === 0;
+  return { ok, route: !ok ? "rejected" : amt > threshold ? "approval" : "automatic",
+    reasons, remaining };
+}
+
+async function simulatePayment(session, key, amount, recipient = MERCHANT) {
+  const a = requireAgent(session, key);
+  const amt = parseAmount(amount);
+  const to = recipient || MERCHANT;
+  const valid = validRecipient(to);
+  const allowed = valid && recipientAllowed(session, to);
+  let sp, bal;
+  try {
+    [sp, bal] = await Promise.all([
+      spending(session.wallet, a.rule),
+      simulate(USDC_SAC, "balance", [new Address(session.wallet).toScVal()]),
+    ]);
+  } catch (e) {
+    throw new ApiError(503, "simulation_unavailable",
+      "could not read cap/balance from testnet — simulation unavailable, nothing was sent");
+  }
+  const threshold = thresholdFor(session, key);
+  let pendingDenial = null;
+  if (amt > threshold) {
+    try {
+      const pending = await pendingForAgent(session, key);
+      const denial = pendingDecision(pending, amt, Math.max(sp.cap - sp.used, 0));
+      if (denial) pendingDenial = denial.message;
+    } catch {
+      pendingDenial = "could not verify pending approval requests";
+    }
+  }
+  const extra = recipientLimitReasons(session, to, amt);
+  let recipientCanReceive = null;
+  if (valid && allowed) {
+    try {
+      await simulate(USDC_SAC, "balance", [new Address(to).toScVal()]);
+      recipientCanReceive = true;
+    } catch {
+      recipientCanReceive = false;
+      extra.push("recipient cannot receive USDC yet (no USDC trustline on that account)");
+    }
+  }
+  const d = simulationDecision({ amt, threshold, cap: sp.cap, used: sp.used,
+    balance: toUsdc(bal), recipientValid: valid, recipientAllowed: allowed,
+    pendingDenial, extraReasons: extra });
+  const round2 = (n) => Math.round(n * 100) / 100;
+  return {
+    simulated: true, transaction_created: false, state_changed: false,
+    ok: d.ok, route: d.route, reasons: d.reasons,
+    agent: key, agent_name: agentName(session, key, a.name), amount: amt,
+    recipient: to, recipient_valid: valid, recipient_allowed: allowed,
+    recipient_kind: to === MERCHANT ? "demo_merchant" : "allowlisted",
+    cap: round2(sp.cap), used: round2(sp.used),
+    remaining_cap: round2(d.remaining),
+    remaining_cap_after: d.ok ? round2(d.remaining - amt) : null,
+    treasury_balance: round2(toUsdc(bal)),
+    approval_threshold: threshold,
+    recipient_limit: recipientLimitOf(session, to),
+    recipient_spent: round2(recipientSpent(session, to)),
+    recipient_can_receive: recipientCanReceive,
+  };
+}
+
+// Scheduled recurring payments (human-managed): the human creates a
+// schedule in Settings; the server engine runs due schedules through the
+// exact same customPay path as a manual payment, so agent cap, recipient
+// allowlist, per-recipient limit and the approval threshold all still
+// apply (above-threshold scheduled payments wait in the approval queue).
+// Agents/API keys cannot create, pause, or delete schedules. The engine
+// runs while this server process is alive; runs missed while it was down
+// collapse into one run, never a burst. Testnet demo only.
+export const MAX_SCHEDULES = 10;
+export function createSchedule(session, input, now = Date.now()) {
+  requireAgent(session, input?.agent);
+  const amt = parseAmount(input?.amount);
+  const to = assertRecipientAllowed(session, input?.recipient);
+  const intervalHours = input?.intervalHours;
+  if (!Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 720) {
+    throw new ApiError(400, "invalid_interval",
+      "intervalHours must be an integer between 1 and 720");
+  }
+  const startInHours = input?.startInHours === undefined ? intervalHours : input.startInHours;
+  if (typeof startInHours !== "number" || !Number.isFinite(startInHours) ||
+      startInHours < 0 || startInHours > 720) {
+    throw new ApiError(400, "invalid_interval",
+      "startInHours must be between 0 and 720");
+  }
+  session.schedules = Array.isArray(session.schedules) ? session.schedules : [];
+  if (session.schedules.length >= MAX_SCHEDULES) {
+    throw new ApiError(400, "schedule_limit", `schedule limit reached (max ${MAX_SCHEDULES})`);
+  }
+  const schedule = {
+    id: crypto.randomBytes(8).toString("hex"),
+    agent: input.agent, amount: amt, recipient: to, intervalHours,
+    nextRunAt: now + Math.round(startInHours * 3600_000),
+    paused: false, createdAt: now, lastRunAt: null, lastResult: null, runs: 0,
+  };
+  session.schedules.push(schedule);
+  return schedule;
+}
+export function scheduleAction(session, id, action) {
+  session.schedules = Array.isArray(session.schedules) ? session.schedules : [];
+  const schedule = session.schedules.find((x) => x.id === id);
+  if (!schedule) throw new ApiError(404, "not_found", "schedule not found");
+  if (action === "pause") schedule.paused = true;
+  else if (action === "resume") schedule.paused = false;
+  else if (action === "delete") {
+    session.schedules = session.schedules.filter((x) => x.id !== id);
+    return { deleted: id };
+  } else {
+    throw new ApiError(400, "invalid_action", "action must be create, pause, resume, or delete");
+  }
+  return schedule;
+}
+export function dueSchedules(session, now = Date.now()) {
+  return (session.schedules || []).filter((x) => !x.paused && x.nextRunAt <= now);
+}
+// Engine core with injected payment function so it is fully testable
+// without the chain. Returns one result record per schedule run.
+export async function runDueSchedules(now = Date.now(),
+  payFn = customPay, enqueueFn = enqueue, sessionsMap = sessions) {
+  const results = [];
+  for (const session of sessionsMap.values()) {
+    if (!session.ready) continue;
+    for (const schedule of dueSchedules(session, now)) {
+      let record;
+      try {
+        const r = await enqueueFn(() =>
+          payFn(session, schedule.agent, schedule.amount, schedule.recipient));
+        record = { status: r.routed === "approval" ? "approval_requested" : "paid",
+          at: now, hash: r.hash || null, requestId: r.id ?? null };
+      } catch (e) {
+        record = { status: "failed", at: now,
+          error: String(e.code || e.message || e).slice(0, 200) };
+      }
+      schedule.lastRunAt = now;
+      schedule.lastResult = record;
+      schedule.runs = (schedule.runs || 0) + 1;
+      // Advance past `now`, collapsing any missed runs into this one.
+      do { schedule.nextRunAt += schedule.intervalHours * 3600_000; }
+      while (schedule.nextRunAt <= now);
+      results.push({ scheduleId: schedule.id, ...record });
+    }
+  }
+  if (results.length) persistSessions();
+  return results;
 }
 
 // Custom payment: at/below threshold pays automatically; above threshold is
 // routed to the on-chain approval queue instead of paying directly.
-async function customPay(session, key, amount) {
+async function customPay(session, key, amount, recipient = MERCHANT) {
   requireAgent(session, key);
   const amt = parseAmount(amount);
+  const to = assertRecipientAllowed(session, recipient);
   const threshold = thresholdFor(session, key);
-  if (amt > threshold) return createRequest(session, key, amt);
-  return { ...(await agentPay(session, key, amt)), routed: "paid" };
+  if (amt > threshold) return createRequest(session, key, amt, to);
+  return { ...(await agentPay(session, key, amt, null, to)), routed: "paid" };
 }
 
 async function decide(session, id, approve) {
+  assertOwnerSession(session);
   if (!session.requestIds.includes(id)) {
     throw new ApiError(404, "not_found", "not your request");
   }
   const meta = (session.requestMeta || {})[id] || { agent: "ops" };
-  const req = await simulate(APPROVAL_POLICY, "get_request",
+  const req = await simulate(policyOf(session), "get_request",
     [nativeToScVal(BigInt(id), { type: "u64" })]);
   const status = Number(req.status);
   if (status !== 0 && status !== 1) {
     throw new ApiError(409, "not_pending", "request is not pending");
   }
+  if (approve) assertRecipientAllowed(session, meta.recipient || MERCHANT);
+  if (approve && approvalExpired(meta)) {
+    throw new ApiError(409, "approval_expired",
+      "this approval request has expired — the agent must submit a fresh request");
+  }
   const amount = toUsdc(req.amount);
+  // Re-check the per-recipient limit before the approve transaction, so
+  // an approval is never granted for a payment the limit would block.
+  if (approve) assertRecipientLimit(session, meta.recipient || MERCHANT, amount, id);
   const name = agentName(session, meta.agent, session.agents[meta.agent]?.name || "Agent");
   if (!approve) {
     if (status === 1) {
@@ -886,7 +1310,7 @@ async function decide(session, id, approve) {
     }
     assertSessionLive(session);
     const rj = await submit(Operation.invokeContractFunction({
-      contract: APPROVAL_POLICY, function: "reject",
+      contract: policyOf(session), function: "reject",
       args: [nativeToScVal(BigInt(id), { type: "u64" })],
     }), session.owner);
     session.receipts.push({ title: "Request rejected by you", amount, hash: rj.hash, kind: "rejected", at: Date.now(), requestId: id, agent: meta.agent, agentName: name });
@@ -904,7 +1328,7 @@ async function decide(session, id, approve) {
   if (status === 0) {
     assertSessionLive(session);
     const ap = await submit(Operation.invokeContractFunction({
-      contract: APPROVAL_POLICY, function: "approve",
+      contract: policyOf(session), function: "approve",
       args: [nativeToScVal(BigInt(id), { type: "u64" })],
     }), session.owner);
     approveTx = ap.hash;
@@ -913,13 +1337,14 @@ async function decide(session, id, approve) {
   // If this payment fails, the request stays APPROVED on-chain and the
   // queue keeps showing it (status 1) so Approve can be retried — the
   // approval is exact-match and consumed once, so retry cannot double-pay.
-  const pay = await agentPay(session, meta.agent, amount, id);
+  const pay = await agentPay(session, meta.agent, amount, id, meta.recipient || MERCHANT);
   return { action: "approved+paid", id, amount, approveTx, payTx: pay.hash };
 }
 
 // Custom cap: set_spending_limit on the spending policy, authorized by the
 // smart account owner rule — enforced on-chain from the next payment.
 async function setCap(session, key, cap) {
+  assertOwnerSession(session);
   const a = requireAgent(session, key);
   const amt = parseAmount(cap, "cap", 0.01, 1000);
   const ruleVal = await simulateRaw(session.wallet, "get_context_rule",
@@ -942,12 +1367,13 @@ async function setCap(session, key, cap) {
 // also fails, the divergence is recorded per agent (thresholdByAgent) and
 // payment routing uses each agent's actual on-chain threshold.
 async function setThreshold(session, threshold) {
+  assertOwnerSession(session);
   const amt = parseAmount(threshold, "threshold", 0, 1000);
   const old = session.threshold ?? THRESHOLD_USDC;
   const apply = async (key, value) => {
     assertSessionLive(session);
     return submit(Operation.invokeContractFunction({
-      contract: APPROVAL_POLICY, function: "set_threshold",
+      contract: policyOf(session), function: "set_threshold",
       args: [new Address(session.wallet).toScVal(),
         nativeToScVal(session.agents[key].rule, { type: "u32" }),
         nativeToScVal(stroops(value), { type: "i128" })],
@@ -992,12 +1418,13 @@ async function setThreshold(session, threshold) {
 // Three endpoints for an external agent using the pool; management stays
 // in the dashboard. Recipient fixed to the demo merchant on testnet.
 const agentApi = createAgentApi({
-  sessions, enqueue, customPay, checkPayable, spending, merchant: MERCHANT,
+  sessions, enqueue, customPay, checkPayable, spending, simulatePayment,
+  merchant: MERCHANT,
   agentName, persist: persistSessions,
   rateLimitPerMinute: envPositiveInt("API_RATE_LIMIT_PER_MINUTE", 30),
   ipRateLimitPerMinute: envPositiveInt("API_IP_RATE_LIMIT_PER_MINUTE", 120),
   getRequest: async (session, id) => {
-    const r = await simulate(APPROVAL_POLICY, "get_request",
+    const r = await simulate(policyOf(session), "get_request",
       [nativeToScVal(BigInt(id), { type: "u64" })]);
     return { amount: toUsdc(r.amount), status: Number(r.status) };
   },
@@ -1094,7 +1521,8 @@ function originOk(req) {
 }
 
 const WRITE_PATHS = ["/api/pay", "/api/request", "/api/decide", "/api/cap",
-  "/api/threshold", "/api/settings", "/api/keys", "/api/keys/revoke"];
+  "/api/threshold", "/api/settings", "/api/keys", "/api/keys/revoke",
+  "/api/schedules"];
 
 async function handler(req, res) {
   securityHeaders(req, res);
@@ -1115,6 +1543,25 @@ async function handler(req, res) {
     if (url.pathname === "/api/state" && req.method === "GET") {
       const s = sessionOf(req);
       return json(res, 200, s && s.ready ? await sessionState(s) : EXAMPLE_STATE);
+    }
+    if (url.pathname === "/api/history/export" && req.method === "GET") {
+      const s = sessionOf(req);
+      if (!s || !s.ready) return json(res, 401, { error: "create your demo account first" });
+      const agentParam = url.searchParams.get("agent");
+      const format = url.searchParams.get("format") || "csv";
+      if (format !== "csv" && format !== "json") {
+        throw new ApiError(400, "invalid_format", "format must be csv or json");
+      }
+      const rows = historyRows(s, agentParam === null || agentParam === "all"
+        ? null : agentParam);
+      const label = agentParam && agentParam !== "all" ? agentParam : "all-agents";
+      res.writeHead(200, {
+        "Content-Type": format === "csv" ? "text/csv; charset=utf-8" : "application/json",
+        "Content-Disposition": `attachment; filename="agentcard-history-${label}.${format}"`,
+        "Cache-Control": "no-store",
+      });
+      return res.end(format === "csv" ? historyCsv(rows)
+        : JSON.stringify({ agent: label, exported_at: new Date().toISOString(), rows }, null, 2));
     }
     if (url.pathname === "/api/provision" && req.method === "POST") {
       await readJson(req); // bounded drain; body unused
@@ -1157,7 +1604,7 @@ async function handler(req, res) {
       console.log(`provision start ip=${ip} inWindow=${provisionLog.length}`);
       const id = crypto.randomBytes(16).toString("hex");
       const jobToken = crypto.randomBytes(16).toString("hex");
-      const session = { id, jobToken, ready: false, requestIds: [], requestMeta: {}, receipts: [], threshold: THRESHOLD_USDC, createdAt: Date.now(), apiKeys: {}, idempotency: {} };
+      const session = { id, jobToken, ready: false, requestIds: [], requestMeta: {}, receipts: [], threshold: THRESHOLD_USDC, createdAt: Date.now(), apiKeys: {}, idempotency: {}, allowlist: [], recipientLimits: {}, schedules: [] };
       sessions.set(id, session);
       const job = { step: "Queued — starting shortly", stepIndex: 0, done: false,
         error: null, sessionId: id, ip, rotated: false,
@@ -1217,6 +1664,46 @@ async function handler(req, res) {
       }
       return json(res, 200, body);
     }
+    if (url.pathname === "/api/simulate" && req.method === "POST") {
+      // Read-only simulation: no transaction, no receipt, no state change.
+      const s = sessionOf(req);
+      if (!s || !s.ready) return json(res, 401, { error: "create your demo account first" });
+      const retry = dashboardWriteRetry(s.id);
+      if (retry) {
+        return json(res, 429, { error: "too many requests — please slow down", code: "rate_limited" },
+          { "Retry-After": String(retry) });
+      }
+      const input = await readJson(req);
+      requireAgent(s, input.agent);
+      const amt = parseAmount(input.amount);
+      return json(res, 200, await simulatePayment(s, input.agent, amt, input.recipient));
+    }
+    if ((url.pathname === "/api/owner/challenge" ||
+         url.pathname === "/api/owner/verify") && req.method === "POST") {
+      // Human session only. Challenge is single-use, 5-minute expiry;
+      // only a public key + signature come back, never a secret.
+      const s = sessionOf(req);
+      if (!s || !s.ready) return json(res, 401, { error: "create your demo account first" });
+      assertOwnerSession(s);
+      const retry = dashboardWriteRetry(s.id);
+      if (retry) {
+        return json(res, 429, { error: "too many requests — please slow down", code: "rate_limited" },
+          { "Retry-After": String(retry) });
+      }
+      const input = await readJson(req);
+      if (url.pathname === "/api/owner/challenge") {
+        return json(res, 200, createOwnerChallenge(s));
+      }
+      const identity = verifyOwnerChallenge(s, input.challenge_id,
+        input.public_key, input.signature);
+      if (!persistSessions()) {
+        return json(res, 500, {
+          error: "key control proven for this session but could not be saved persistently",
+          code: "persist_failed",
+        });
+      }
+      return json(res, 200, { ok: true, ownerIdentity: identity });
+    }
     if (url.pathname === "/api/logout" && req.method === "POST") {
       await readJson(req);
       const s = sessionOf(req);
@@ -1249,9 +1736,25 @@ async function handler(req, res) {
       if (url.pathname === "/api/settings") {
         return handleSettings(req, res, s, input);
       }
+      if (url.pathname === "/api/schedules") {
+        // Human-managed only (session cookie + owner check); agents and
+        // API keys have no schedule route at all.
+        assertOwnerSession(s);
+        const result = input.action === "create"
+          ? { schedule: createSchedule(s, input) }
+          : { schedule: scheduleAction(s, input.id, input.action) };
+        if (!persistSessions()) {
+          return json(res, 500, {
+            error: "schedule change applied for this session but could not be saved persistently",
+            code: "persist_failed",
+          });
+        }
+        return json(res, 200, { ok: true, ...result, schedules: s.schedules || [] });
+      }
       if (url.pathname === "/api/keys" || url.pathname === "/api/keys/revoke") {
         // Dashboard-only (session cookie): the human creates/revokes the
         // per-agent API key. The key is returned exactly once, here.
+        assertOwnerSession(s);
         const result = url.pathname === "/api/keys"
           ? agentApi.createApiKey(s, input.agent)
           : agentApi.revokeApiKey(s, input.agent);
@@ -1262,12 +1765,14 @@ async function handler(req, res) {
       if (url.pathname === "/api/pay") {
         requireAgent(s, input.agent);
         const amt = parseAmount(input.amount);
-        action = () => customPay(s, input.agent, amt);
+        const to = assertRecipientAllowed(s, input.recipient);
+        action = () => customPay(s, input.agent, amt, to);
       } else if (url.pathname === "/api/request") {
         const agent = input.agent === undefined ? "ops" : input.agent;
         requireAgent(s, agent);
         const amt = input.amount === undefined ? DEMO_REQUEST_USDC : parseAmount(input.amount);
-        action = () => createRequest(s, agent, amt);
+        const to = assertRecipientAllowed(s, input.recipient);
+        action = () => createRequest(s, agent, amt, to);
       } else if (url.pathname === "/api/cap") {
         requireAgent(s, input.agent);
         const cap = parseAmount(input.cap, "cap", 0.01, 1000);
@@ -1334,6 +1839,7 @@ async function handler(req, res) {
 }
 
 function handleSettings(req, res, s, input) {
+  assertOwnerSession(s);
   const clean = (v) => String(v).replace(/[\u0000-\u001f<>]/g, "").trim();
   if (input.displayName !== undefined) {
     if (typeof input.displayName !== "string") {
@@ -1366,6 +1872,44 @@ function handleSettings(req, res, s, input) {
       else delete s.agentNames[key]; // reset to default
     }
   }
+  if (input.allowlistAdd !== undefined || input.allowlistRemove !== undefined) {
+    const addr = input.allowlistAdd !== undefined ? input.allowlistAdd : input.allowlistRemove;
+    if (!validRecipient(addr)) {
+      throw new ApiError(400, "invalid_recipient",
+        "recipient must be a valid Stellar testnet account (G…) or contract (C…) address");
+    }
+    s.allowlist = allowlistOf(s).slice();
+    if (input.allowlistAdd !== undefined) {
+      if (addr !== MERCHANT && !s.allowlist.includes(addr)) {
+        if (s.allowlist.length >= MAX_ALLOWLIST) {
+          throw new ApiError(400, "allowlist_full", `allowlist is full (max ${MAX_ALLOWLIST})`);
+        }
+        s.allowlist.push(addr);
+      }
+    } else {
+      s.allowlist = s.allowlist.filter((x) => x !== addr);
+      if (s.recipientLimits) delete s.recipientLimits[addr];
+    }
+  }
+  if (input.recipientLimitSet !== undefined || input.recipientLimitRemove !== undefined) {
+    const spec = input.recipientLimitSet !== undefined
+      ? input.recipientLimitSet : input.recipientLimitRemove;
+    const addr = typeof spec === "string" ? spec : spec?.address;
+    if (!validRecipient(addr)) {
+      throw new ApiError(400, "invalid_recipient",
+        "recipient must be a valid Stellar testnet account (G…) or contract (C…) address");
+    }
+    if (!recipientAllowed(s, addr)) {
+      throw new ApiError(403, "recipient_not_allowlisted",
+        "add the recipient to your allowlist before setting a per-recipient limit");
+    }
+    s.recipientLimits = { ...(s.recipientLimits || {}) };
+    if (input.recipientLimitSet !== undefined) {
+      s.recipientLimits[addr] = parseAmount(spec?.limit, "recipient limit", 0.01, 1000);
+    } else {
+      delete s.recipientLimits[addr];
+    }
+  }
   if (!persistSessions()) {
     return json(res, 500, {
       error: "settings applied for this session but could not be saved persistently",
@@ -1373,7 +1917,8 @@ function handleSettings(req, res, s, input) {
     });
   }
   return json(res, 200, { ok: true, displayName: s.displayName || "Demo User",
-    agentNames: s.agentNames || {} });
+    agentNames: s.agentNames || {}, allowlist: allowlistOf(s),
+    recipientLimits: s.recipientLimits || {}, schedules: s.schedules || [] });
 }
 
 export const httpServer = http.createServer(handler);
@@ -1396,5 +1941,11 @@ if (isMain) {
     checkPool();
     setInterval(() => checkPool(), 5 * 60_000).unref();
     setInterval(() => sweep(), 10 * 60_000).unref();
+    // Scheduled recurring payments engine (testnet demo): due schedules
+    // run through customPay, so caps/allowlist/limits/threshold apply.
+    const runSchedules = () => runDueSchedules().catch((e) =>
+      console.error("schedule engine failed:", String(e.message || e).slice(0, 200)));
+    setTimeout(runSchedules, 10_000).unref();
+    setInterval(runSchedules, 60_000).unref();
   });
 }

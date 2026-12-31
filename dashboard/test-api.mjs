@@ -24,7 +24,7 @@ function makeWorld({ rateLimitPerMinute = 30, ipRateLimitPerMinute = 120,
   const session = {
     id: "s1", ready: true, wallet: "CFAKEWALLET", threshold: 25,
     agentNames: {}, requestIds: [], requestMeta: {}, receipts: [],
-    apiKeys: {}, idempotency: {},
+    apiKeys: {}, idempotency: {}, allowlist: [],
     agents: {
       research: { name: "Research Agent", rule: 2, cap: 30 },
       shopping: { name: "Shopping Agent", rule: 3, cap: 10 },
@@ -48,7 +48,22 @@ function makeWorld({ rateLimitPerMinute = 30, ipRateLimitPerMinute = 120,
       throw new Error(`${s.agents[key].name} has ${Math.max(sp.cap - sp.used, 0).toFixed(2)} USDC of cap left`);
     }
   };
-  const customPay = async (s, key, amt) => {
+  const customPay = async (s, key, amt, recipient = "CDEMO-MERCHANT") => {
+    if (recipient !== "CDEMO-MERCHANT" && !(s.allowlist || []).includes(recipient)) {
+      const e = new ApiError(403, "recipient_not_allowlisted", "recipient is not on your allowlist");
+      e.definitive = true; throw e;
+    }
+    const rLimit = s.recipientLimits?.[recipient];
+    if (typeof rLimit === "number") {
+      const spent = s.receipts.filter((r) => r.kind === "paid" &&
+        (r.recipient || "CDEMO-MERCHANT") === recipient)
+        .reduce((sum, r) => sum + r.amount, 0);
+      if (spent + amt > rLimit + 1e-9) {
+        const e = new ApiError(403, "recipient_limit_exceeded",
+          "amount exceeds per-recipient limit");
+        e.definitive = true; throw e;
+      }
+    }
     payCalls++;
     if (failNextPay) { failNextPay = false; throw new Error("network blew up mid-payment"); }
     if (failMode) { const m = failMode; failMode = null;
@@ -58,15 +73,15 @@ function makeWorld({ rateLimitPerMinute = 30, ipRateLimitPerMinute = 120,
       const id = nextId++;
       requests.set(id, { agent: key, amount: amt, status: 0 });
       s.requestIds.push(id);
-      s.requestMeta[id] = { agent: key };
+      s.requestMeta[id] = { agent: key, recipient };
       s.receipts.push({ title: `${s.agents[key].name} requested approval (#${id})`,
         amount: amt, hash: "reqtx" + id, kind: "request", at: Date.now(), requestId: id, agent: key });
-      return { id, hash: "reqtx" + id, amount: amt, agent: s.agents[key].name, routed: "approval" };
+      return { id, hash: "reqtx" + id, amount: amt, agent: s.agents[key].name, routed: "approval", recipient };
     }
     used[key] += amt;
     s.receipts.push({ title: `${s.agents[key].name} paid`, amount: amt,
-      hash: "paytx" + payCalls, kind: "paid", at: Date.now(), agent: key });
-    return { hash: "paytx" + payCalls, amount: amt, agent: s.agents[key].name, routed: "paid" };
+      hash: "paytx" + payCalls, kind: "paid", at: Date.now(), agent: key, recipient });
+    return { hash: "paytx" + payCalls, amount: amt, agent: s.agents[key].name, routed: "paid", recipient };
   };
   // Mirrors dashboard decide(): human approve executes, reject kills.
   const decide = (id, approve) => {
@@ -87,10 +102,32 @@ function makeWorld({ rateLimitPerMinute = 30, ipRateLimitPerMinute = 120,
     return { action: "approved+paid" };
   };
 
+  // Read-only simulation mirroring server.mjs simulationDecision.
+  const simulatePayment = async (s, key, amt, recipient = "CDEMO-MERCHANT") => {
+    const cap = s.agents[key].cap, remaining = Math.max(cap - used[key], 0);
+    const reasons = [];
+    const allowed = recipient === "CDEMO-MERCHANT" || (s.allowlist || []).includes(recipient);
+    if (!allowed) reasons.push("recipient is not on the human-managed allowlist");
+    const limit = s.recipientLimits?.[recipient];
+    if (typeof limit === "number") {
+      const spent = s.receipts.filter((r) => r.kind === "paid" &&
+        (r.recipient || "CDEMO-MERCHANT") === recipient)
+        .reduce((sum, r) => sum + r.amount, 0);
+      if (spent + amt > limit + 1e-9) reasons.push("amount exceeds per-recipient limit");
+    }
+    if (amt > remaining + 1e-9) reasons.push("amount exceeds remaining agent cap");
+    const ok = reasons.length === 0;
+    return { simulated: true, transaction_created: false, state_changed: false,
+      ok, route: !ok ? "rejected" : amt > s.threshold ? "approval" : "automatic",
+      reasons, agent: key, amount: amt, recipient, recipient_allowed: allowed,
+      cap, used: used[key], remaining_cap: remaining,
+      remaining_cap_after: ok ? remaining - amt : null,
+      approval_threshold: s.threshold };
+  };
   const sessionsMap = new Map([[session.id, session]]);
   const api = createAgentApi({
     sessions: sessionsMap,
-    enqueue, customPay, checkPayable, spending,
+    enqueue, customPay, checkPayable, spending, simulatePayment,
     getRequest: async (s, id) => requests.get(id),
     merchant: "CDEMO-MERCHANT",
     agentName: (s, key, fallback) => (s.agentNames && s.agentNames[key]) || fallback,
@@ -183,9 +220,11 @@ function makeWorld({ rateLimitPerMinute = 30, ipRateLimitPerMinute = 120,
     conflict.status === 409 && w.used.ops === 5);
   check("idempotency: missing key -> 400",
     (await w.call("POST", "/v1/payments", opsKey, { amount: 5 })).status === 400);
-  check("pay: recipient field refused (demo merchant fixed)",
+  check("pay: non-allowlisted recipient refused, unknown field refused",
     (await w.call("POST", "/v1/payments", opsKey,
-      { amount: 5, idempotency_key: "order-0002", recipient: "CXYZ" })).status === 400);
+      { amount: 5, idempotency_key: "order-0002", recipient: "CXYZ" })).status === 403 &&
+    (await w.call("POST", "/v1/payments", opsKey,
+      { amount: 5, idempotency_key: "order-0003", cap: 999 })).status === 400);
   check("pay: string/boolean amount -> 400",
     (await w.call("POST", "/v1/payments", opsKey,
       { amount: "5", idempotency_key: "order-0004" })).status === 400 &&
@@ -469,14 +508,145 @@ check("wiring: key hashes + idempotency persist in encrypted store",
   /apiKeys: s\.apiKeys/.test(server) && /idempotency: s\.idempotency/.test(server));
 check("wiring: state exposes key metadata only",
   /apiKeys: agentApi\.apiKeyMetadata\(session\)/.test(server));
-check("wiring: recipient stays the fixed demo merchant",
-  /merchant: MERCHANT/.test(server) && !/body\.recipient/.test(server));
+check("wiring: recipient defaults to demo merchant, allowlist enforced server-side",
+  /merchant: MERCHANT/.test(server) && /assertRecipientAllowed/.test(server) &&
+  /recipient_not_allowlisted/.test(server));
 check("ui: Settings has API key panel with create/revoke",
   /Agent API keys/.test(html) && /createApiKey\(/.test(html) && /revokeApiKey\(/.test(html));
 check("ui: shown-once key handling present",
   /apiKeyOnce/.test(html) && /will not be shown again/.test(html));
-check("ui: demo-merchant vs real destination explained",
-  /fixed demo merchant/.test(html) && /protocol smart contract/.test(html));
+check("ui: allowlist panel + honest server-side enforcement wording",
+  /Recipient allowlist/.test(html) && /not on-chain/.test(html) &&
+  /Only you can change this list/.test(html));
+
+// ---- allowlist recipients via API ----
+{
+  const w = makeWorld();
+  const key = w.api.createApiKey(w.session, "research").api_key;
+  const other = "G" + "A".repeat(55);
+  const denied = await w.call("POST", "/v1/payments", key,
+    { amount: 1, idempotency_key: "allow-deny-1", recipient: other });
+  check("allowlist: non-allowlisted recipient rejected 403 before payment",
+    denied.status === 403 && denied.body.code === "recipient_not_allowlisted",
+    JSON.stringify(denied));
+  w.session.allowlist.push(other);
+  const ok = await w.call("POST", "/v1/payments", key,
+    { amount: 1, idempotency_key: "allow-deny-1", recipient: other });
+  check("allowlist: same key retry pays allowlisted recipient (denial freed key)",
+    ok.status === 201 && ok.body.recipient === other &&
+    ok.body.recipient_kind === "allowlisted", JSON.stringify(ok));
+  const conflict = await w.call("POST", "/v1/payments", key,
+    { amount: 1, idempotency_key: "allow-deny-1" });
+  check("allowlist: idempotency conflict on different recipient",
+    conflict.status === 409 && conflict.body.code === "idempotency_conflict");
+  const info = await w.call("GET", "/v1/agent", key);
+  check("allowlist: agent info lists allowlisted recipients, no management route",
+    info.body.allowlisted_recipients.includes(other) &&
+    (await w.call("POST", "/v1/allowlist", key, { recipient: other })).status === 404);
+}
+
+// ---- pre-payment simulation (read-only, no state change) ----
+{
+  const w = makeWorld();
+  const key = w.api.createApiKey(w.session, "ops").api_key;
+  const auto = await w.call("POST", "/v1/simulate", key, { amount: 5 });
+  check("simulate: small amount routes automatic, cap math shown",
+    auto.status === 200 && auto.body.ok === true && auto.body.route === "automatic" &&
+    auto.body.remaining_cap === 50 && auto.body.remaining_cap_after === 45 &&
+    auto.body.transaction_created === false);
+  const appr = await w.call("POST", "/v1/simulate", key, { amount: 30 });
+  check("simulate: above threshold routes approval",
+    appr.body.ok === true && appr.body.route === "approval");
+  const denied = await w.call("POST", "/v1/simulate", key,
+    { amount: 5, recipient: "GNOTALLOWLISTED" });
+  check("simulate: non-allowlisted recipient rejected with reason",
+    denied.body.ok === false && denied.body.route === "rejected" &&
+    denied.body.recipient_allowed === false && denied.body.reasons.length === 1);
+  const over = await w.call("POST", "/v1/simulate", key, { amount: 60 });
+  check("simulate: over cap rejected", over.body.ok === false &&
+    over.body.reasons.some((r) => /cap/.test(r)));
+  check("simulate: no payment, no receipt, no used change",
+    w.payCalls === 0 && w.session.receipts.length === 0 && w.used.ops === 0);
+  check("simulate: unknown field + unauth refused",
+    (await w.call("POST", "/v1/simulate", key, { amount: 5, cap: 999 })).status === 400 &&
+    (await w.call("POST", "/v1/simulate", null, { amount: 5 })).status === 401);
+}
+
+// ---- per-recipient limit via API (human-set, agent cannot change) ----
+{
+  const w = makeWorld();
+  const key = w.api.createApiKey(w.session, "ops").api_key;
+  const other = "GALLOWLISTEDRECIPIENT";
+  w.session.allowlist.push(other);
+  w.session.recipientLimits = { [other]: 6 };
+  const ok = await w.call("POST", "/v1/payments", key,
+    { amount: 5, idempotency_key: "rlimit-ok-1", recipient: other });
+  check("recipient-limit: payment within limit pays",
+    ok.status === 201 && ok.body.status === "paid");
+  const over = await w.call("POST", "/v1/payments", key,
+    { amount: 2, idempotency_key: "rlimit-over-1", recipient: other });
+  check("recipient-limit: payment past limit rejected 403 before payment",
+    over.status === 403 && over.body.code === "recipient_limit_exceeded" &&
+    w.used.ops === 5);
+  const sim = await w.call("POST", "/v1/simulate", key,
+    { amount: 2, recipient: other });
+  check("recipient-limit: simulation shows limit rejection",
+    sim.body.ok === false && sim.body.reasons.some((r) => /per-recipient/.test(r)));
+  check("recipient-limit: agent cannot set limit via API",
+    (await w.call("POST", "/v1/payments", key,
+      { amount: 1, idempotency_key: "rlimit-x-1", recipient_limit: 999 })).status === 400 &&
+    (await w.call("POST", "/v1/recipient-limits", key,
+      { recipient: other, limit: 999 })).status === 404 &&
+    w.session.recipientLimits[other] === 6);
+  const info = await w.call("GET", "/v1/agent", key);
+  check("recipient-limit: agent info exposes limits read-only",
+    info.body.recipient_limits[other] === 6);
+}
+
+// ---- schedules are human-only: no agent route ----
+{
+  const w = makeWorld();
+  const key = w.api.createApiKey(w.session, "ops").api_key;
+  check("schedule: agent API has no schedule creation route",
+    (await w.call("POST", "/v1/schedules", key,
+      { amount: 5, intervalHours: 24 })).status === 404 &&
+    (await w.call("POST", "/v1/payments", key,
+      { amount: 5, idempotency_key: "sched-x-1", intervalHours: 24 })).status === 400);
+}
+
+// ---- MCP wrapper over the same API ----
+{
+  const { createMcpHandler, MCP_TOOLS } = await import("./mcp.mjs");
+  check("mcp: exactly three tools, no management tool",
+    MCP_TOOLS.map((t) => t.name).join(",") ===
+      "request_payment,check_cap,check_approval_status");
+  const calls = [];
+  const mcp = createMcpHandler({ apiUrl: "http://local.test", apiKey: "test-key",
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, method: opts.method, auth: opts.headers.Authorization,
+        body: opts.body ? JSON.parse(opts.body) : null });
+      return { ok: true, status: 200,
+        json: async () => ({ status: "paid", remaining: 42 }) };
+    } });
+  const list = await mcp.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  check("mcp: tools/list returns the three tools", list.result.tools.length === 3);
+  const pay = await mcp.handle({ jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: "request_payment",
+      arguments: { amount: 2, idempotency_key: "mcp-test-1" } } });
+  check("mcp: request_payment maps to POST /v1/payments with agent key",
+    calls[0].url === "http://local.test/v1/payments" && calls[0].method === "POST" &&
+    calls[0].auth === "Bearer test-key" && calls[0].body.amount === 2 &&
+    pay.result.structuredContent.status === "paid");
+  await mcp.handle({ jsonrpc: "2.0", id: 3, method: "tools/call",
+    params: { name: "check_cap", arguments: {} } });
+  await mcp.handle({ jsonrpc: "2.0", id: 4, method: "tools/call",
+    params: { name: "check_approval_status", arguments: { request_id: 7 } } });
+  check("mcp: check_cap + status map to GET endpoints",
+    calls[1].url.endsWith("/v1/agent") && calls[2].url.endsWith("/v1/payments/7"));
+  const denied = await mcp.handle({ jsonrpc: "2.0", id: 5, method: "tools/call",
+    params: { name: "approve_payment", arguments: {} } });
+  check("mcp: management tool refused", denied.result.isError === true);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
